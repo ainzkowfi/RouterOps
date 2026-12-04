@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">RouterOps</string>
+    <string name="tab_fleet">Fleet Control</string>
+    <string name="tab_scanner">Field Scanner</string>
+    <string name="tab_diagnostics">Diagnostics</string>
+    <string name="onboarding_title">Operator Safety Briefing</string>
+    <string name="onboarding_ack_label">I understand that SSH commands execute immediately on the target router without undo</string>
+    <string name="onboarding_enter_button">Enter Fleet Console</string>
+    <string name="sound_toggle_desc">Toggle action sound feedback</string>
+    <string name="briefing_button_desc">Open Operator Safety Briefing</string>
+    <string name="retry_label">Retry</string>
+</resources>

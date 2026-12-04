@@ -1,0 +1,521 @@
+package com.example.network
+
+import com.example.model.KeepAliveDuration
+import com.example.model.RouterProfile
+import com.example.model.SshConnectionState
+import com.jcraft.jsch.ChannelExec
+import com.jcraft.jsch.ChannelSftp
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.JSchException
+import com.jcraft.jsch.Session
+import com.jcraft.jsch.SftpException
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Properties
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+sealed interface SshResult {
+  data class Success(val output: String) : SshResult
+
+  data class Failure(val message: String) : SshResult
+}
+
+class SshSessionManager(
+  private val scope: CoroutineScope,
+  initialKeepAlive: KeepAliveDuration = KeepAliveDuration.FIVE_MIN,
+) {
+  private val sessionMutex = Mutex()
+  private var activeSession: Session? = null
+  private var activeProfile: RouterProfile? = null
+  private var keepAliveDuration: KeepAliveDuration = initialKeepAlive
+  private var expiresAtMs: Long = 0L
+  private var heartbeatJob: Job? = null
+
+  private val _connectionState = MutableStateFlow<SshConnectionState>(SshConnectionState.Idle)
+  val connectionState: StateFlow<SshConnectionState> = _connectionState.asStateFlow()
+
+  fun updateKeepAliveDuration(duration: KeepAliveDuration) {
+    keepAliveDuration = duration
+    val currentProfile = activeProfile
+    val currentSession = activeSession
+    if (currentProfile != null && currentSession != null && currentSession.isConnected) {
+      expiresAtMs = System.currentTimeMillis() + duration.durationMs
+      _connectionState.value =
+        SshConnectionState.Connected(
+          profileId = currentProfile.id,
+          remainingSeconds = (duration.durationMs / 1000L).toInt(),
+        )
+    }
+  }
+
+  suspend fun disconnectNow() {
+    sessionMutex.withLock {
+      closeSessionLocked()
+    }
+  }
+
+  suspend fun execute(
+    profile: RouterProfile,
+    command: String,
+    isRebootCommand: Boolean = false,
+  ): SshResult =
+    withContext(Dispatchers.IO) {
+      if (profile.host.isBlank()) {
+        return@withContext SshResult.Failure("Router host/IP is empty")
+      }
+      sessionMutex.withLock {
+        try {
+          val session = ensureConnectedLocked(profile)
+          try {
+            val result = runExecOnSession(session, profile, command, isRebootCommand)
+            if (isRebootCommand && result is SshResult.Success) {
+              closeSessionLocked()
+            } else {
+              refreshExpiryLocked(profile)
+            }
+            result
+          } catch (firstErr: Throwable) {
+            if (isRebootCommand && firstErr.message?.contains("closed", ignoreCase = true) == true) {
+              closeSessionLocked()
+              return@withLock SshResult.Success("Router is rebooting now.")
+            }
+            // If existing session dropped mid-command, transparently reconnect and retry once
+            _connectionState.value = SshConnectionState.Reconnecting
+            closeSessionOnlyLocked()
+            val retrySession = connectFreshSession(profile)
+            activeSession = retrySession
+            activeProfile = profile
+            startHeartbeatLocked(profile)
+            val retryResult = runExecOnSession(retrySession, profile, command, isRebootCommand)
+            if (isRebootCommand && retryResult is SshResult.Success) {
+              closeSessionLocked()
+            } else {
+              refreshExpiryLocked(profile)
+            }
+            retryResult
+          }
+        } catch (e: Throwable) {
+          closeSessionLocked()
+          SshResult.Failure(formatSshError(e, profile))
+        }
+      }
+    }
+
+  suspend fun downloadFile(
+    profile: RouterProfile,
+    remoteCandidates: List<String>,
+    destinationFile: File,
+  ): SshResult =
+    withContext(Dispatchers.IO) {
+      if (profile.host.isBlank()) {
+        return@withContext SshResult.Failure("Router host/IP is empty")
+      }
+      sessionMutex.withLock {
+        try {
+          var session = ensureConnectedLocked(profile)
+          if (!session.isConnected) {
+            _connectionState.value = SshConnectionState.Reconnecting
+            closeSessionOnlyLocked()
+            session = connectFreshSession(profile)
+            activeSession = session
+            activeProfile = profile
+            startHeartbeatLocked(profile)
+          }
+
+          val result =
+            try {
+              downloadViaSftp(session, remoteCandidates, destinationFile)
+            } catch (_: Throwable) {
+              _connectionState.value = SshConnectionState.Reconnecting
+              closeSessionOnlyLocked()
+              val retrySession = connectFreshSession(profile)
+              activeSession = retrySession
+              activeProfile = profile
+              startHeartbeatLocked(profile)
+              downloadViaSftp(retrySession, remoteCandidates, destinationFile)
+            }
+          refreshExpiryLocked(profile)
+          result
+        } catch (e: Throwable) {
+          if (!isSessionHealthy()) {
+            closeSessionLocked()
+          }
+          SshResult.Failure(formatSshError(e, profile))
+        }
+      }
+    }
+
+  suspend fun uploadFile(
+    profile: RouterProfile,
+    sourceFile: File,
+    remoteCandidates: List<String>,
+  ): Result<String> =
+    withContext(Dispatchers.IO) {
+      if (profile.host.isBlank()) {
+        return@withContext Result.failure(IllegalStateException("Router host/IP is empty"))
+      }
+      if (!sourceFile.exists()) {
+        return@withContext Result.failure(IllegalStateException("Local backup file does not exist"))
+      }
+      sessionMutex.withLock {
+        try {
+          var session = ensureConnectedLocked(profile)
+          if (!session.isConnected) {
+            _connectionState.value = SshConnectionState.Reconnecting
+            closeSessionOnlyLocked()
+            session = connectFreshSession(profile)
+            activeSession = session
+            activeProfile = profile
+            startHeartbeatLocked(profile)
+          }
+
+          val remoteUsed =
+            try {
+              uploadViaSftp(session, sourceFile, remoteCandidates)
+            } catch (_: Throwable) {
+              _connectionState.value = SshConnectionState.Reconnecting
+              closeSessionOnlyLocked()
+              val retrySession = connectFreshSession(profile)
+              activeSession = retrySession
+              activeProfile = profile
+              startHeartbeatLocked(profile)
+              uploadViaSftp(retrySession, sourceFile, remoteCandidates)
+            }
+          refreshExpiryLocked(profile)
+          Result.success(remoteUsed)
+        } catch (e: Throwable) {
+          if (!isSessionHealthy()) {
+            closeSessionLocked()
+          }
+          Result.failure(IllegalStateException(formatSshError(e, profile)))
+        }
+      }
+    }
+
+  private fun isSessionHealthy(): Boolean =
+    activeSession?.isConnected == true
+
+  private fun ensureConnectedLocked(profile: RouterProfile): Session {
+    val existing = activeSession
+    val sameTarget =
+      activeProfile?.let {
+        it.id == profile.id &&
+          it.host == profile.host &&
+          it.port == profile.port &&
+          it.username == profile.username &&
+          it.password == profile.password
+      } == true
+
+    if (existing != null && sameTarget && existing.isConnected) {
+      refreshExpiryLocked(profile)
+      return existing
+    }
+
+    if (existing != null && sameTarget && !existing.isConnected) {
+      _connectionState.value = SshConnectionState.Reconnecting
+    } else if (existing != null) {
+      closeSessionLocked()
+    }
+
+    closeSessionOnlyLocked()
+    val fresh = connectFreshSession(profile)
+    activeSession = fresh
+    activeProfile = profile
+    refreshExpiryLocked(profile)
+    startHeartbeatLocked(profile)
+    return fresh
+  }
+
+  private fun connectFreshSession(profile: RouterProfile): Session {
+    val jsch = JSch()
+    val session =
+      jsch.getSession(profile.username.trim(), profile.host.trim(), profile.port).apply {
+        setPassword(profile.password)
+        val config =
+          Properties().apply {
+            put("StrictHostKeyChecking", "no")
+            put("PreferredAuthentications", "password,keyboard-interactive,publickey")
+            put("ConnectTimeout", CONNECT_TIMEOUT_MS.toString())
+          }
+        setConfig(config)
+        timeout = SOCKET_TIMEOUT_MS
+        setServerAliveInterval(0)
+      }
+    session.connect(CONNECT_TIMEOUT_MS)
+    return session
+  }
+
+  private fun refreshExpiryLocked(profile: RouterProfile) {
+    expiresAtMs = System.currentTimeMillis() + keepAliveDuration.durationMs
+    val remSec = ((expiresAtMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
+    _connectionState.value =
+      SshConnectionState.Connected(profileId = profile.id, remainingSeconds = remSec)
+  }
+
+  private fun startHeartbeatLocked(profile: RouterProfile) {
+    heartbeatJob?.cancel()
+    heartbeatJob =
+      scope.launch(Dispatchers.IO) {
+        var tick = 0
+        while (isActive) {
+          delay(1_000L)
+          tick++
+          val shouldClose =
+            sessionMutex.withLock {
+              val s = activeSession
+              val currentProf = activeProfile
+              if (s == null || currentProf == null || currentProf.id != profile.id) {
+                return@withLock true
+              }
+              val remainingMs = expiresAtMs - System.currentTimeMillis()
+              if (remainingMs <= 0L) {
+                closeSessionLocked()
+                return@withLock true
+              }
+
+              if (tick % HEARTBEAT_INTERVAL_SEC == 0) {
+                try {
+                  if (s.isConnected) {
+                    s.sendKeepAliveMsg()
+                  } else {
+                    _connectionState.value = SshConnectionState.Reconnecting
+                    closeSessionOnlyLocked()
+                    val reconnected = connectFreshSession(currentProf)
+                    activeSession = reconnected
+                  }
+                } catch (_: Throwable) {
+                  _connectionState.value = SshConnectionState.Reconnecting
+                  try {
+                    closeSessionOnlyLocked()
+                    val reconnected = connectFreshSession(currentProf)
+                    activeSession = reconnected
+                  } catch (_: Throwable) {
+                    // Will auto-reconnect on next command or expire
+                  }
+                }
+              }
+
+              val remSec = (remainingMs / 1000L).toInt().coerceAtLeast(0)
+              if (activeSession?.isConnected == true) {
+                _connectionState.value =
+                  SshConnectionState.Connected(profileId = currentProf.id, remainingSeconds = remSec)
+              }
+              false
+            }
+          if (shouldClose) break
+        }
+      }
+  }
+
+  private fun runExecOnSession(
+    session: Session,
+    profile: RouterProfile,
+    command: String,
+    isRebootCommand: Boolean,
+  ): SshResult {
+    var channel: ChannelExec? = null
+    return try {
+      channel =
+        (session.openChannel("exec") as ChannelExec).apply {
+          setCommand(command)
+          setPty(false)
+        }
+
+      val stdoutStream = ByteArrayOutputStream()
+      val stderrStream = ByteArrayOutputStream()
+      val inputStream = channel.inputStream
+      val errorStream = channel.errStream
+
+      channel.connect(CONNECT_TIMEOUT_MS)
+
+      val buffer = ByteArray(4096)
+      val deadline = System.currentTimeMillis() + COMMAND_TIMEOUT_MS
+      while (true) {
+        while (inputStream.available() > 0) {
+          val read = inputStream.read(buffer, 0, buffer.size)
+          if (read < 0) break
+          stdoutStream.write(buffer, 0, read)
+        }
+        while (errorStream.available() > 0) {
+          val read = errorStream.read(buffer, 0, buffer.size)
+          if (read < 0) break
+          stderrStream.write(buffer, 0, read)
+        }
+        if (channel.isClosed) {
+          if (inputStream.available() > 0 || errorStream.available() > 0) continue
+          break
+        }
+        if (System.currentTimeMillis() > deadline) {
+          return SshResult.Failure("SSH command timed out after ${COMMAND_TIMEOUT_MS / 1000}s")
+        }
+        Thread.sleep(40)
+      }
+
+      val stdout = stdoutStream.toString(Charsets.UTF_8.name()).trim()
+      val stderr = stderrStream.toString(Charsets.UTF_8.name()).trim()
+      val exitStatus = channel.exitStatus
+
+      if (isRebootCommand) {
+        return SshResult.Success(
+          stdout.ifBlank { "Reboot command sent to ${profile.name} (${profile.host})." }
+        )
+      }
+      if (exitStatus != 0 && stderr.isNotBlank()) {
+        return SshResult.Failure(stderr)
+      }
+      val combined =
+        when {
+          stdout.isNotBlank() && stderr.isNotBlank() -> "$stdout\n$stderr"
+          stdout.isNotBlank() -> stdout
+          stderr.isNotBlank() -> stderr
+          else -> "Command completed (no output)"
+        }
+      SshResult.Success(combined)
+    } finally {
+      try {
+        channel?.disconnect()
+      } catch (_: Throwable) {}
+    }
+  }
+
+  private fun downloadViaSftp(
+    session: Session,
+    remoteCandidates: List<String>,
+    destinationFile: File,
+  ): SshResult {
+    var sftp: ChannelSftp? = null
+    return try {
+      sftp = session.openChannel("sftp") as ChannelSftp
+      sftp.connect(CONNECT_TIMEOUT_MS)
+      destinationFile.parentFile?.mkdirs()
+
+      var lastError: Throwable? = null
+      for (remotePath in remoteCandidates) {
+        try {
+          FileOutputStream(destinationFile).use { fos ->
+            sftp.get(remotePath, fos)
+          }
+          if (destinationFile.exists() && destinationFile.length() > 0L) {
+            return SshResult.Success("Downloaded $remotePath (${destinationFile.length()} bytes)")
+          }
+        } catch (e: SftpException) {
+          lastError = e
+        }
+      }
+      if (destinationFile.exists()) {
+        destinationFile.delete()
+      }
+      SshResult.Failure(
+        "SFTP download failed (${lastError?.message ?: "backup file not found on router"})"
+      )
+    } finally {
+      try {
+        sftp?.disconnect()
+      } catch (_: Throwable) {}
+    }
+  }
+
+  private fun uploadViaSftp(
+    session: Session,
+    sourceFile: File,
+    remoteCandidates: List<String>,
+  ): String {
+    var sftp: ChannelSftp? = null
+    try {
+      sftp = session.openChannel("sftp") as ChannelSftp
+      sftp.connect(CONNECT_TIMEOUT_MS)
+      var lastError: Throwable? = null
+      for (remotePath in remoteCandidates) {
+        try {
+          FileInputStream(sourceFile).use { fis ->
+            sftp.put(fis, remotePath, ChannelSftp.OVERWRITE)
+          }
+          return remotePath
+        } catch (e: SftpException) {
+          lastError = e
+        }
+      }
+      throw IllegalStateException("SFTP upload failed: ${lastError?.message ?: "permission denied"}")
+    } finally {
+      try {
+        sftp?.disconnect()
+      } catch (_: Throwable) {}
+    }
+  }
+
+  private fun closeSessionOnlyLocked() {
+    try {
+      activeSession?.disconnect()
+    } catch (_: Throwable) {}
+    activeSession = null
+  }
+
+  private fun closeSessionLocked() {
+    heartbeatJob?.cancel()
+    heartbeatJob = null
+    closeSessionOnlyLocked()
+    activeProfile = null
+    expiresAtMs = 0L
+    _connectionState.value = SshConnectionState.Idle
+  }
+
+  fun release() {
+    heartbeatJob?.cancel()
+    heartbeatJob = null
+    try {
+      activeSession?.disconnect()
+    } catch (_: Throwable) {}
+    activeSession = null
+    activeProfile = null
+    _connectionState.value = SshConnectionState.Idle
+  }
+
+  private fun formatSshError(e: Throwable, profile: RouterProfile): String {
+    val cause = e.cause ?: e
+    val msg = (e.message ?: cause.message ?: "").trim()
+    return when {
+      cause is UnknownHostException || e is UnknownHostException ->
+        "Unknown host: ${profile.host}"
+      cause is SocketTimeoutException ||
+        e is SocketTimeoutException ||
+        msg.contains("timeout", ignoreCase = true) ||
+        msg.contains("timed out", ignoreCase = true) ->
+        "Connection timed out on port ${profile.port}"
+      cause is ConnectException || e is ConnectException ->
+        if (msg.contains("refused", ignoreCase = true)) {
+          "Connection refused on ${profile.host}:${profile.port}"
+        } else {
+          "Unable to reach ${profile.host}:${profile.port} (${msg.ifBlank { "Connect error" }})"
+        }
+      e is JSchException &&
+        (msg.contains("Auth fail", ignoreCase = true) ||
+          msg.contains("Auth cancel", ignoreCase = true)) ->
+        "Authentication failed for user '${profile.username}'"
+      msg.isNotBlank() -> msg
+      else -> "SSH error (${e::class.java.simpleName})"
+    }
+  }
+
+  companion object {
+    private const val CONNECT_TIMEOUT_MS = 8_000
+    private const val SOCKET_TIMEOUT_MS = 12_000
+    private const val COMMAND_TIMEOUT_MS = 15_000L
+    private const val HEARTBEAT_INTERVAL_SEC = 15
+  }
+}

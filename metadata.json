@@ -1,0 +1,6 @@
+{
+  "name": "RouterOps",
+  "description": "WISP and Piso WiFi Operator console for MikroTik RouterOS v6/v7 SSH fleet control, MNDP & Wi-Fi scanning, and ICMP diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

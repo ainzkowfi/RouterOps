@@ -1,0 +1,62 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Technical Slate & Electric Cyan / Tactical Amber Palette
+val DarkBackground = Color(0xFF0D1117)
+val DarkSurface = Color(0xFF131922)
+val DarkSurfaceVariant = Color(0xFF1C2430)
+val DarkSurfaceContainerLow = Color(0xFF10151C)
+val DarkSurfaceContainer = Color(0xFF161D27)
+val DarkSurfaceContainerHigh = Color(0xFF1E2734)
+val DarkSurfaceContainerHighest = Color(0xFF263141)
+
+val DarkPrimary = Color(0xFF38BDF8)
+val DarkOnPrimary = Color(0xFF062536)
+val DarkPrimaryContainer = Color(0xFF0E3A52)
+val DarkOnPrimaryContainer = Color(0xFFBAE6FD)
+
+val DarkSecondary = Color(0xFFF59E0B)
+val DarkOnSecondary = Color(0xFF2E1B00)
+val DarkSecondaryContainer = Color(0xFF452B00)
+val DarkOnSecondaryContainer = Color(0xFFFDE68A)
+
+val DarkTertiary = Color(0xFF34D399)
+val DarkOnTertiary = Color(0xFF032E20)
+val DarkTertiaryContainer = Color(0xFF0B3F2D)
+val DarkOnTertiaryContainer = Color(0xFFA7F3D0)
+
+val DarkError = Color(0xFFF87171)
+val DarkOnError = Color(0xFF450A0A)
+val DarkErrorContainer = Color(0xFF5C1919)
+val DarkOnErrorContainer = Color(0xFFFECACA)
+
+val DarkOnBackground = Color(0xFFE6EDF5)
+val DarkOnSurface = Color(0xFFE6EDF5)
+val DarkOnSurfaceVariant = Color(0xFF9FB0C4)
+val DarkOutline = Color(0xFF475569)
+val DarkOutlineVariant = Color(0xFF293545)
+
+// Light fallback palette (kept clean and technical)
+val LightBackground = Color(0xFFF8FAFC)
+val LightSurface = Color(0xFFFFFFFF)
+val LightSurfaceVariant = Color(0xFFE2E8F0)
+val LightPrimary = Color(0xFF0284C7)
+val LightOnPrimary = Color(0xFFFFFFFF)
+val LightPrimaryContainer = Color(0xFFE0F2FE)
+val LightOnPrimaryContainer = Color(0xFF0C4A6E)
+val LightSecondary = Color(0xFFD97706)
+val LightOnSecondary = Color(0xFFFFFFFF)
+val LightSecondaryContainer = Color(0xFFFEF3C7)
+val LightOnSecondaryContainer = Color(0xFF78350F)
+val LightTertiary = Color(0xFF059669)
+val LightOnTertiary = Color(0xFFFFFFFF)
+val LightError = Color(0xFFDC2626)
+val LightOnError = Color(0xFFFFFFFF)
+val LightErrorContainer = Color(0xFFFEE2E2)
+val LightOnErrorContainer = Color(0xFF7F1D1D)
+val LightOnBackground = Color(0xFF0F172A)
+val LightOnSurface = Color(0xFF0F172A)
+val LightOnSurfaceVariant = Color(0xFF475569)
+val LightOutline = Color(0xFF94A3B8)
+val LightOutlineVariant = Color(0xFFCBD5E1)

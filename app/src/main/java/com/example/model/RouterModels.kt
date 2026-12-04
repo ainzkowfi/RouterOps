@@ -1,0 +1,153 @@
+package com.example.model
+
+enum class RouterRole(val label: String, val shortBadge: String) {
+  HOTSPOT_VENDO("Hotspot Vendo (hAP lite)", "HOTSPOT_VENDO"),
+  CORE_CCR("Core Router (CCR1009)", "CORE_CCR"),
+}
+
+enum class KeepAliveDuration(val label: String, val durationMs: Long) {
+  ONE_MIN("1 min", 60_000L),
+  FIVE_MIN("5 min", 300_000L),
+  FIFTEEN_MIN("15 min", 900_000L),
+}
+
+sealed interface SshConnectionState {
+  data object Idle : SshConnectionState
+
+  data object Reconnecting : SshConnectionState
+
+  data class Connected(val profileId: String, val remainingSeconds: Int) : SshConnectionState
+}
+
+data class RouterProfile(
+  val id: String,
+  val name: String,
+  val host: String,
+  val port: Int = 22,
+  val username: String = "admin",
+  val password: String = "",
+  val role: RouterRole = RouterRole.HOTSPOT_VENDO,
+)
+
+data class SystemHealth(
+  val boardName: String,
+  val version: String,
+  val cpuLoad: String,
+  val freeMemory: String,
+  val totalMemory: String,
+  val uptime: String,
+  val rawOutput: String,
+)
+
+data class PppoeClient(
+  val name: String,
+  val service: String,
+  val profile: String,
+  val callerId: String,
+  val address: String,
+  val uptime: String,
+  val isOnline: Boolean,
+  val isDisabled: Boolean,
+)
+
+data class TrunkInterface(
+  val name: String,
+  val macAddress: String,
+  val isRunning: Boolean,
+  val isDisabled: Boolean,
+  val linkRate: String,
+  val fullDuplex: Boolean,
+  val comment: String,
+)
+
+data class HotspotActionSpec(
+  val id: String,
+  val title: String,
+  val description: String,
+  val command: String,
+  val isDestructive: Boolean,
+)
+
+data class RouterBackupFile(
+  val fileName: String,
+  val filePath: String,
+  val timestampLabel: String,
+  val lastModifiedMs: Long,
+  val sizeBytes: Long,
+)
+
+data class MndpDevice(
+  val macAddress: String,
+  val identity: String,
+  val version: String,
+  val platform: String,
+  val boardName: String,
+  val ipv4Address: String,
+  val interfaceName: String,
+  val uptimeSeconds: Long?,
+)
+
+enum class WifiBandFilter(val label: String) {
+  ALL("All"),
+  BAND_24("2.4 GHz"),
+  BAND_5("5 GHz"),
+}
+
+enum class WifiSortOrder(val label: String) {
+  SIGNAL("Signal Strength"),
+  CHANNEL("Channel"),
+}
+
+data class WifiNetworkScan(
+  val ssid: String,
+  val bssid: String,
+  val vendorHint: String,
+  val levelDbm: Int,
+  val signalQualityLabel: String,
+  val frequencyMhz: Int,
+  val channel: Int,
+  val centerFreq0Mhz: Int,
+  val centerFreq1Mhz: Int,
+  val channelWidthLabel: String,
+  val wifiStandardLabel: String,
+  val securityLabel: String,
+  val bandLabel: String,
+  val capabilities: String,
+)
+
+data class ChannelCongestionMetric(
+  val channel: Int,
+  val bandLabel: String,
+  val apCount: Int,
+  val overlapCount: Int,
+  val utilizationScore: Int,
+)
+
+data class ChannelAdvisorSummary(
+  val recommended24Channel: Int?,
+  val recommended24Reason: String,
+  val recommended5Channel: Int?,
+  val recommended5Reason: String,
+  val channelMetrics: List<ChannelCongestionMetric>,
+)
+
+data class CurrentLinkInfo(
+  val localIpv4: String,
+  val gatewayIp: String,
+  val subnetMask: String,
+  val ssid: String,
+  val bssid: String,
+  val frequencyMhz: Int?,
+  val bandLabel: String,
+  val linkSpeedMbps: Int?,
+  val rssiDbm: Int?,
+  val publicIp: String?,
+  val ispName: String?,
+  val locationLabel: String?,
+)
+
+data class DiscoveredHost(
+  val ipAddress: String,
+  val hostname: String?,
+  val rttMs: Long?,
+)
