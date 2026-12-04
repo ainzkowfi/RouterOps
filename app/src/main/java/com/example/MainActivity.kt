@@ -108,8 +108,6 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
   var showKeepAliveMenu by remember { mutableStateOf(false) }
   var editingProfile by remember { mutableStateOf<RouterProfile?>(null) }
   var showProfileDialog by remember { mutableStateOf(false) }
-  var prefillHost by remember { mutableStateOf<String?>(null) }
-  var prefillName by remember { mutableStateOf<String?>(null) }
 
   val showOnboardingScreen = !hasCompletedOnboarding || showBriefingOverlay
   if (showBriefingOverlay && hasCompletedOnboarding) {
@@ -227,7 +225,10 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
                     )
                   }
                   if (fleetState.profiles.isNotEmpty()) {
-                    HorizontalDivider(thickness = 1.dp)
+                    HorizontalDivider(
+                      thickness = 0.5.dp,
+                      color = MaterialTheme.colorScheme.outlineVariant,
+                    )
                   }
                   DropdownMenuItem(
                     text = { Text("Add New Router") },
@@ -235,8 +236,6 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
                     onClick = {
                       showRouterMenu = false
                       editingProfile = null
-                      prefillHost = null
-                      prefillName = null
                       showProfileDialog = true
                     },
                   )
@@ -247,8 +246,6 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
                       onClick = {
                         showRouterMenu = false
                         editingProfile = current
-                        prefillHost = null
-                        prefillName = null
                         showProfileDialog = true
                       },
                     )
@@ -294,7 +291,10 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
                       },
                     )
                   }
-                  HorizontalDivider(thickness = 1.dp)
+                  HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                  )
                   DropdownMenuItem(
                     text = {
                       Text(
@@ -322,8 +322,6 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
                 onClick = {
                   haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                   editingProfile = null
-                  prefillHost = null
-                  prefillName = null
                   showProfileDialog = true
                 },
                 modifier = Modifier.testTag("add_router_topbar_button"),
@@ -417,8 +415,6 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
                 hotspotActions = viewModel.hotspotVendoActions,
                 onAddRouterClick = {
                   editingProfile = null
-                  prefillHost = null
-                  prefillName = null
                   showProfileDialog = true
                 },
                 onRefreshHealth = { viewModel.refreshSystemHealth() },
@@ -465,18 +461,9 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
               FieldScannerScreen(
                 state = scannerState,
                 onRefreshLink = { viewModel.refreshLinkInfo(it) },
-                onStartMndp = { viewModel.startMndpScan() },
-                onStopMndp = { viewModel.stopMndpScan() },
-                onSaveMndpToFleet = { device ->
-                  editingProfile = null
-                  prefillHost = device.ipv4Address
-                  prefillName = device.identity
-                  showProfileDialog = true
-                },
                 onScanWifi = { viewModel.scanWifiChannels(it) },
                 onBandFilterChange = { viewModel.setWifiBandFilter(it) },
                 onSortOrderChange = { viewModel.setWifiSortOrder(it) },
-                onScanSubnet = { viewModel.scanLocalSubnet() },
               )
             MainTab.DIAGNOSTICS ->
               DiagnosticsScreen(
@@ -486,6 +473,7 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
                 onHostChange = { viewModel.updateDiagnosticsHost(it) },
                 onRunPing = { viewModel.runPing() },
                 onRunTraceroute = { viewModel.runTraceroute() },
+                onRunPortScan = { viewModel.runPortScan() },
                 onStop = { viewModel.stopDiagnostics() },
                 onClear = { viewModel.clearDiagnosticsOutput() },
               )
@@ -498,8 +486,6 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
   if (showProfileDialog) {
     RouterProfileEditorDialog(
       initialProfile = editingProfile,
-      prefillHost = prefillHost,
-      prefillName = prefillName,
       onDismiss = { showProfileDialog = false },
       onSave = { name, host, port, username, password, role ->
         viewModel.saveRouterProfile(

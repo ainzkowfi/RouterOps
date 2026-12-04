@@ -2,12 +2,10 @@ package com.example
 
 import com.example.model.WifiNetworkScan
 import com.example.network.DiagnosticsRunner
-import com.example.network.MndpScanner
 import com.example.network.RouterOsParser
 import com.example.network.WifiChannelAnalyzer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,30 +34,59 @@ class RouterOpsUnitTest {
   }
 
   @Test
-  fun mergePppoeClients_combinesOnlineAndDisabledSecrets() {
+  fun mergePppoeClients_handlesUnquotedSpacesAndDisabledSecrets() {
     val active =
       """
-      0 R  name=vendo-brgy1 service=pppoe caller-id=AA:BB:CC:DD:EE:01 address=10.20.0.10 uptime=2d04:10:00
+      Flags: R - radius
+       0   name=vendo-brgy1 service=pppoe caller-id=AA:BB:CC:DD:EE:01 address=10.20.0.10 uptime=2d04:10:00
+       1 R name="juan dela cruz" service=pppoe caller-id=11:22:33:44:55:99 address=10.20.0.22 uptime=4h12m
       """
         .trimIndent()
 
     val secrets =
       """
-      0    name=vendo-brgy1 service=pppoe profile=50M
-      1 X  name=sub-juan service=pppoe profile=20M caller-id=11:22:33:44:55:66 disabled=yes
+      Flags: X - disabled
+       0   name=vendo-brgy1 service=pppoe profile=50M last-logged-out=dec/03/2026 21:00:00
+       1 X name=sub-maria service=pppoe profile=20M caller-id=11:22:33:44:55:66 last-logged-out=dec/02/2026 08:15:30 disabled=yes
+       2   name="juan dela cruz" service=pppoe profile=35M last-logged-out=dec/03/2026 19:00:00 disabled=no
       """
         .trimIndent()
 
     val merged = RouterOsParser.mergePppoeClients(active, secrets)
-    assertEquals(2, merged.size)
-    val online = merged.first { it.name == "vendo-brgy1" }
-    assertTrue(online.isOnline)
-    assertFalse(online.isDisabled)
-    assertEquals("10.20.0.10", online.address)
+    assertEquals(3, merged.size)
 
-    val disabled = merged.first { it.name == "sub-juan" }
-    assertFalse(disabled.isOnline)
-    assertTrue(disabled.isDisabled)
+    val vendo = merged.first { it.name == "vendo-brgy1" }
+    assertTrue(vendo.isOnline)
+    assertFalse(vendo.isDisabled)
+    assertEquals("10.20.0.10", vendo.address)
+    assertEquals("50M", vendo.profile)
+
+    val juan = merged.first { it.name == "juan dela cruz" }
+    assertTrue(juan.isOnline)
+    assertFalse(juan.isDisabled)
+    assertEquals("10.20.0.22", juan.address)
+    assertEquals("35M", juan.profile)
+
+    val maria = merged.first { it.name == "sub-maria" }
+    assertFalse(maria.isOnline)
+    assertTrue(maria.isDisabled)
+    assertEquals("Offline", maria.uptime)
+  }
+
+  @Test
+  fun mergePppoeClients_handlesNoActiveSessionsMessage() {
+    val active = "Command completed (no output)"
+    val secrets =
+      """
+       0 name=client-alpha service=pppoe profile=default last-logged-out=dec/03/2026 22:01:02
+      """
+        .trimIndent()
+
+    val merged = RouterOsParser.mergePppoeClients(active, secrets)
+    assertEquals(1, merged.size)
+    assertEquals("client-alpha", merged[0].name)
+    assertFalse(merged[0].isOnline)
+    assertFalse(merged[0].isDisabled)
   }
 
   @Test
@@ -81,25 +108,17 @@ class RouterOpsUnitTest {
   }
 
   @Test
-  fun parseMndpPacket_extractsIdentityMacAndIpv4() {
-    val idBytes = "hAP-Vendo-01".toByteArray(Charsets.UTF_8)
-    val macBytes = byteArrayOf(0x48, 0x8F.toByte(), 0x5A, 0x11, 0x22, 0x33)
-    val ipBytes = byteArrayOf(192.toByte(), 168.toByte(), 88, 1)
+  fun parseStructuredKeyValues_parsesTerseAndResourceOutput() {
+    val terse = "0 R name=ether1 rate=1Gbps mac-address=48:8F:5A:00:00:01"
+    val parsedTerse = RouterOsParser.parseStructuredKeyValues(terse)
+    assertEquals(1, parsedTerse.size)
+    assertEquals("ether1", parsedTerse[0].first)
+    assertTrue(parsedTerse[0].second.contains("rate=1Gbps"))
 
-    val packet =
-      byteArrayOf(0, 0, 0, 1) +
-        byteArrayOf(0, 1, 0, 6) +
-        macBytes +
-        byteArrayOf(0, 5, 0, idBytes.size.toByte()) +
-        idBytes +
-        byteArrayOf(0, 17, 0, 4) +
-        ipBytes
-
-    val device = MndpScanner.parseMndpPacket(packet, "192.168.88.1")
-    assertNotNull(device)
-    assertEquals("hAP-Vendo-01", device?.identity)
-    assertEquals("48:8F:5A:11:22:33", device?.macAddress)
-    assertEquals("192.168.88.1", device?.ipv4Address)
+    val colon = "uptime: 1d2h\nversion: 7.15"
+    val parsedColon = RouterOsParser.parseStructuredKeyValues(colon)
+    assertEquals(2, parsedColon.size)
+    assertEquals("uptime" to "1d2h", parsedColon[0])
   }
 
   @Test

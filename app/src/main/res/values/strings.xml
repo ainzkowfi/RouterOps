@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">RouterOps</string>
     <string name="tab_fleet">Fleet Control</string>
-    <string name="tab_scanner">Field Scanner</string>
+    <string name="tab_scanner">Wi-Fi &amp; Link</string>
     <string name="tab_diagnostics">Diagnostics</string>
     <string name="onboarding_title">Operator Safety Briefing</string>
     <string name="onboarding_ack_label">I understand that SSH commands execute immediately on the target router without undo</string>

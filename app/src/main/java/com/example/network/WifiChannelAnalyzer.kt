@@ -47,31 +47,33 @@ object WifiChannelAnalyzer {
       "14:EB:B6" to "TP-Link",
       "D8:07:B6" to "TP-Link",
       "EC:17:2F" to "TP-Link",
+      "30:B5:C2" to "TP-Link",
+      "70:4F:57" to "TP-Link",
+      "F4:EC:38" to "TP-Link",
+      "7C:B5:9B" to "TP-Link",
       "C8:3A:35" to "Tenda",
       "CC:2D:21" to "Tenda",
       "58:D9:D5" to "Tenda",
       "D8:32:14" to "Tenda",
+      "04:95:E6" to "Tenda",
       "00:1E:58" to "D-Link",
       "C4:A8:1D" to "D-Link",
-      "04:95:E6" to "Tenda",
-      "30:B5:C2" to "TP-Link",
-      "70:4F:57" to "TP-Link",
       "00:E0:4C" to "Realtek",
       "08:10:78" to "Netgear",
       "9C:3D:CF" to "Netgear",
       "B0:39:56" to "Netgear",
       "00:25:9C" to "Cisco/Linksys",
-      "F4:EC:38" to "TP-Link",
       "5C:E9:31" to "Ruijie/Reyee",
       "30:0D:9E" to "Ruijie/Reyee",
       "80:05:88" to "Ruijie/Reyee",
       "58:69:6C" to "Ruijie/Reyee",
       "C4:70:AB" to "Ruijie/Reyee",
-      "7C:B5:9B" to "TP-Link",
       "04:D9:F5" to "ASUS",
       "18:31:BF" to "ASUS",
       "AC:9E:17" to "ASUS",
       "2C:56:DC" to "ASUS",
+      "F4:6D:04" to "ASUS",
+      "00:1B:FC" to "ASUS",
       "00:E0:FC" to "Huawei",
       "48:46:FB" to "Huawei",
       "70:72:3C" to "Huawei",
@@ -80,11 +82,9 @@ object WifiChannelAnalyzer {
       "6C:E8:5C" to "ZTE",
       "D4:72:26" to "ZTE",
       "9C:D2:4B" to "ZTE",
-      "F4:6D:04" to "ASUS",
       "78:96:84" to "FiberHome",
       "E0:51:63" to "FiberHome",
       "10:A3:B8" to "FiberHome",
-      "00:1B:FC" to "ASUS",
     )
 
   fun lookupVendorOUI(bssid: String): String {
@@ -97,8 +97,8 @@ object WifiChannelAnalyzer {
 
   fun signalQualityLabel(levelDbm: Int): String =
     when {
-      levelDbm >= -60 -> "Strong"
-      levelDbm >= -75 -> "Fair"
+      levelDbm >= -65 -> "Strong"
+      levelDbm >= -78 -> "Fair"
       else -> "Weak"
     }
 
@@ -107,6 +107,7 @@ object WifiChannelAnalyzer {
     return when {
       caps.contains("SAE") && (caps.contains("PSK") || caps.contains("WPA2")) -> "WPA2/WPA3"
       caps.contains("SAE") || caps.contains("WPA3") -> "WPA3"
+      caps.contains("WPA2-PSK") || (caps.contains("WPA2") && caps.contains("PSK")) -> "WPA2-PSK"
       caps.contains("WPA2") || caps.contains("RSN") -> "WPA2"
       caps.contains("WPA") -> "WPA"
       caps.contains("WEP") -> "WEP"
@@ -129,14 +130,14 @@ object WifiChannelAnalyzer {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       return when (scanResult.wifiStandard) {
         ScanResult.WIFI_STANDARD_LEGACY -> "802.11a/b/g"
-        ScanResult.WIFI_STANDARD_11N -> "Wi-Fi 4 (802.11n)"
-        ScanResult.WIFI_STANDARD_11AC -> "Wi-Fi 5 (802.11ac)"
-        ScanResult.WIFI_STANDARD_11AX -> "Wi-Fi 6 (802.11ax)"
+        ScanResult.WIFI_STANDARD_11N -> "Wi-Fi 4"
+        ScanResult.WIFI_STANDARD_11AC -> "Wi-Fi 5"
+        ScanResult.WIFI_STANDARD_11AX -> "Wi-Fi 6"
         else ->
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             scanResult.wifiStandard == 8
           ) {
-            "Wi-Fi 7 (802.11be)"
+            "Wi-Fi 7"
           } else {
             inferStandardFromWidth(scanResult.channelWidth, scanResult.frequency)
           }
@@ -147,9 +148,9 @@ object WifiChannelAnalyzer {
 
   private fun inferStandardFromWidth(channelWidth: Int, freqMhz: Int): String =
     when {
-      channelWidth >= ScanResult.CHANNEL_WIDTH_80MHZ -> "Wi-Fi 5 (802.11ac)"
-      freqMhz >= 4900 -> "Wi-Fi 5 (802.11ac)"
-      else -> "Wi-Fi 4 (802.11n)"
+      channelWidth >= ScanResult.CHANNEL_WIDTH_80MHZ -> "Wi-Fi 5"
+      freqMhz >= 4900 -> "Wi-Fi 5"
+      else -> "Wi-Fi 4"
     }
 
   fun analyzeCongestion(networks: List<WifiNetworkScan>): ChannelAdvisorSummary {
@@ -160,6 +161,9 @@ object WifiChannelAnalyzer {
           networks.filter {
             it.bandLabel == "2.4 GHz" && it.channel in 1..13 && abs(it.channel - ch) in 1..3
           }
+        val contributing = directAps + overlappingAps
+        val floorDbm =
+          if (contributing.isEmpty()) null else contributing.maxOf { it.levelDbm }
         val directEnergy = directAps.sumOf { rssiWeight(it.levelDbm) * 2 }
         val overlapEnergy =
           overlappingAps.sumOf { ap ->
@@ -176,6 +180,7 @@ object WifiChannelAnalyzer {
           bandLabel = "2.4 GHz",
           apCount = directAps.size,
           overlapCount = overlappingAps.size,
+          floorDbm = floorDbm,
           utilizationScore = directEnergy + overlapEnergy,
         )
       }
@@ -198,12 +203,14 @@ object WifiChannelAnalyzer {
     val metrics5 =
       all5gCandidates.map { ch ->
         val directAps = networks.filter { it.bandLabel == "5 GHz" && it.channel == ch }
+        val floorDbm = if (directAps.isEmpty()) null else directAps.maxOf { it.levelDbm }
         val score = directAps.sumOf { rssiWeight(it.levelDbm) * 2 }
         ChannelCongestionMetric(
           channel = ch,
           bandLabel = "5 GHz",
           apCount = directAps.size,
           overlapCount = 0,
+          floorDbm = floorDbm,
           utilizationScore = score,
         )
       }
@@ -220,24 +227,31 @@ object WifiChannelAnalyzer {
         metrics5.filter { it.apCount > 0 || it.channel in COMMON_5G_CHANNELS })
 
     val reason24 =
-      if (best24 == null) "No 2.4 GHz scan data"
-      else "Ch ${best24.channel} (${best24.apCount} direct, ${best24.overlapCount} overlap, score ${best24.utilizationScore})"
+      if (best24 == null) "No scan data"
+      else {
+        val floor = best24.floorDbm?.let { "$it dBm peak" } ?: "Clear"
+        "${best24.apCount} APs · $floor"
+      }
 
     val reason5 =
-      if (best5 == null) "No 5 GHz scan data"
-      else "Ch ${best5.channel} (${best5.apCount} APs, score ${best5.utilizationScore})"
+      if (best5 == null) "No scan data"
+      else {
+        val floor = best5.floorDbm?.let { "$it dBm peak" } ?: "Clear"
+        "${best5.apCount} APs · $floor"
+      }
 
     return ChannelAdvisorSummary(
       recommended24Channel = best24?.channel,
+      recommended24Metric = best24,
       recommended24Reason = reason24,
       recommended5Channel = best5?.channel,
+      recommended5Metric = best5,
       recommended5Reason = reason5,
       channelMetrics = allActiveMetrics,
     )
   }
 
   private fun rssiWeight(levelDbm: Int): Int {
-    // Stronger APs (-30 dBm) contribute more airtime/interference weight than distant APs (-95 dBm)
     return (levelDbm + 100).coerceIn(5, 70)
   }
 }

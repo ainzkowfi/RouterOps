@@ -400,6 +400,17 @@ fun BackupInspectorDialog(
   inspected: InspectedBackupState,
   onDismiss: () -> Unit,
 ) {
+  val sectionHeaders =
+    remember(inspected.contents) {
+      inspected.contents
+        .lineSequence()
+        .map { it.trim() }
+        .filter { it.startsWith("/") }
+        .distinct()
+        .toList()
+    }
+  var showRawCli by remember { mutableStateOf(false) }
+
   AlertDialog(
     onDismissRequest = onDismiss,
     title = {
@@ -407,26 +418,63 @@ fun BackupInspectorDialog(
         Text(text = inspected.backup.fileName, style = MaterialTheme.typography.titleMedium)
         Text(
           text = "${inspected.backup.timestampLabel} • ${inspected.backup.sizeBytes} bytes",
-          style = MaterialTheme.typography.bodySmall,
+          style = MonoTextStyle,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
     },
     text = {
-      Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-      ) {
-        Column(
-          modifier = Modifier.verticalScroll(rememberScrollState()).padding(Spacing.md8),
+      Column(verticalArrangement = Arrangement.spacedBy(Spacing.md8)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md8)) {
+          TextButton(
+            onClick = { showRawCli = false },
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            Text(
+              text = "Sections (${sectionHeaders.size})",
+              color =
+                if (!showRawCli) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          TextButton(
+            onClick = { showRawCli = true },
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            Text(
+              text = "Raw CLI Output",
+              color =
+                if (showRawCli) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceContainerLow,
+          shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+          border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+          modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
         ) {
-          Text(
-            text = inspected.contents.ifBlank { "# Empty .rsc script" },
-            style = MonoTextStyle,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
+          Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(Spacing.lg16),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs3),
+          ) {
+            if (!showRawCli && sectionHeaders.isNotEmpty()) {
+              sectionHeaders.forEach { header ->
+                Text(
+                  text = header,
+                  style = MonoTextStyle,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+            } else {
+              Text(
+                text = inspected.contents.ifBlank { "# Empty .rsc script" },
+                style = MonoTextStyle,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
         }
       }
     },

@@ -6,9 +6,17 @@ import com.example.model.TrunkInterface
 
 object RouterOsParser {
 
+  private val ANSI_ESCAPE_REGEX = Regex("""\u001B\[[0-9;]*[A-Za-z]""")
+  private val INDEX_AND_FLAGS_REGEX = Regex("""^(\d+)\s+(?:([A-Za-z*]+)\s+)?""")
+  private val KV_TOKEN_REGEX = Regex("""(?:^|\s)([A-Za-z0-9_-]+)=""")
+  private val KV_KEY_AT_REGEX = Regex("""([A-Za-z0-9_-]+)=""")
+
+  private fun sanitizeLine(raw: String): String =
+    ANSI_ESCAPE_REGEX.replace(raw, "").replace("\r", "")
+
   fun parseSystemResource(raw: String): SystemHealth {
     val fields = mutableMapOf<String, String>()
-    raw.lineSequence().forEach { line ->
+    sanitizeLine(raw).lineSequence().forEach { line ->
       val idx = line.indexOf(':')
       if (idx > 0) {
         val key = line.substring(0, idx).trim().lowercase()
@@ -40,9 +48,11 @@ object RouterOsParser {
     var pendingComment: String? = null
     var pendingHeader: Pair<String, String>? = null
 
-    raw.lineSequence().forEach { rawLine ->
+    sanitizeLine(raw).lineSequence().forEach { rawLine ->
       val trimmed = rawLine.trim()
-      if (trimmed.isEmpty() || trimmed.startsWith("Flags:")) return@forEach
+      if (trimmed.isEmpty() || trimmed.startsWith("Flags:") || trimmed.startsWith("Columns:")) {
+        return@forEach
+      }
 
       if (trimmed.startsWith(";;;")) {
         pendingComment = trimmed.removePrefix(";;;").trim()
@@ -57,14 +67,15 @@ object RouterOsParser {
 
         if (rest.startsWith(";;;")) {
           val afterPrefix = rest.removePrefix(";;;").trim()
-          val firstKv = FIRST_KEY_VALUE_REGEX.find(afterPrefix)
+          val firstKv = KV_TOKEN_REGEX.find(afterPrefix)
           if (firstKv == null) {
             pendingComment = afterPrefix
             pendingHeader = index to flags
             return@forEach
           } else {
-            pendingComment = afterPrefix.substring(0, firstKv.range.first).trim()
-            rest = afterPrefix.substring(firstKv.range.first).trim()
+            val kvStart = firstKv.groups[1]?.range?.first ?: firstKv.range.first
+            pendingComment = afterPrefix.substring(0, kvStart).trim()
+            rest = afterPrefix.substring(kvStart).trim()
           }
         }
 
@@ -99,52 +110,57 @@ object RouterOsParser {
     return entries
   }
 
+  /**
+   * Robust RouterOS key=value parser that finds key= tokens outside quotes so unquoted
+   * values containing spaces (like RouterOS dates `dec/03/2026 21:00:00`) never corrupt subsequent keys.
+   */
   private fun parseKeyValuePairs(input: String): Map<String, String> {
     val map = LinkedHashMap<String, String>()
+    if (input.isBlank()) return map
+
+    val keyMatches = mutableListOf<Triple<String, Int, Int>>()
     var i = 0
     val n = input.length
+    var inQuotes = false
     while (i < n) {
-      while (i < n && input[i].isWhitespace()) i++
-      if (i >= n) break
-
-      val eqIdx = input.indexOf('=', i)
-      if (eqIdx < 0) break
-      val key = input.substring(i, eqIdx).trim().lowercase()
-      i = eqIdx + 1
-      if (i >= n) {
-        map[key] = ""
-        break
+      val ch = input[i]
+      if (ch == '"' && (i == 0 || input[i - 1] != '\\')) {
+        inQuotes = !inQuotes
+        i++
+        continue
       }
-
-      val value =
-        if (input[i] == '"') {
-          i++
-          val sb = StringBuilder()
-          while (i < n) {
-            val ch = input[i]
-            if (ch == '\\' && i + 1 < n) {
-              sb.append(input[i + 1])
-              i += 2
-            } else if (ch == '"') {
-              i++
-              break
-            } else {
-              sb.append(ch)
-              i++
-            }
+      if (!inQuotes && (i == 0 || input[i - 1].isWhitespace())) {
+        val candidate = KV_KEY_AT_REGEX.matchAt(input, i)
+        if (candidate != null) {
+          val keyGroup = candidate.groups[1]
+          if (keyGroup != null) {
+            keyMatches.add(
+              Triple(
+                keyGroup.value.lowercase(),
+                candidate.range.first,
+                candidate.range.last + 1,
+              )
+            )
+            i = candidate.range.last + 1
+            continue
           }
-          sb.toString()
-        } else {
-          val start = i
-          while (i < n && !input[i].isWhitespace()) {
-            i++
-          }
-          input.substring(start, i)
         }
-
-      if (key.isNotEmpty()) {
-        map[key] = value
       }
+      i++
+    }
+
+    for (idx in keyMatches.indices) {
+      val (key, _, valueStart) = keyMatches[idx]
+      val valueEnd =
+        if (idx + 1 < keyMatches.size) keyMatches[idx + 1].second else input.length
+      val rawValue = input.substring(valueStart, valueEnd).trim()
+      val unquoted =
+        if (rawValue.length >= 2 && rawValue.startsWith('"') && rawValue.endsWith('"')) {
+          rawValue.substring(1, rawValue.length - 1).replace("\\\"", "\"")
+        } else {
+          rawValue
+        }
+      map[key] = unquoted
     }
     return map
   }
@@ -152,13 +168,13 @@ object RouterOsParser {
   fun mergePppoeClients(activeRaw: String, secretsRaw: String): List<PppoeClient> {
     val activeByName = LinkedHashMap<String, TerseEntry>()
     parseTerseLines(activeRaw).forEach { entry ->
-      val name = entry.attributes["name"] ?: return@forEach
+      val name = entry.attributes["name"]?.takeIf { it.isNotBlank() } ?: return@forEach
       activeByName[name] = entry
     }
 
     val clients = LinkedHashMap<String, PppoeClient>()
     parseTerseLines(secretsRaw).forEach { secret ->
-      val name = secret.attributes["name"] ?: return@forEach
+      val name = secret.attributes["name"]?.takeIf { it.isNotBlank() } ?: return@forEach
       val active = activeByName[name]
       val disabledAttr = secret.attributes["disabled"]?.equals("yes", ignoreCase = true) == true
       val isDisabled = disabledAttr || secret.flags.contains('X')
@@ -167,19 +183,18 @@ object RouterOsParser {
           name = name,
           service = active?.attributes?.get("service") ?: secret.attributes["service"] ?: "pppoe",
           profile = secret.attributes["profile"] ?: "default",
-          callerId = active?.attributes?.get("caller-id")
-            ?: secret.attributes["caller-id"]
+          callerId = active?.attributes?.get("caller-id")?.ifBlank { null }
+            ?: secret.attributes["caller-id"]?.ifBlank { null }
             ?: "—",
-          address = active?.attributes?.get("address")
-            ?: secret.attributes["remote-address"]
+          address = active?.attributes?.get("address")?.ifBlank { null }
+            ?: secret.attributes["remote-address"]?.ifBlank { null }
             ?: "—",
-          uptime = active?.attributes?.get("uptime") ?: "Offline",
+          uptime = active?.attributes?.get("uptime")?.ifBlank { null } ?: "Offline",
           isOnline = active != null,
           isDisabled = isDisabled,
         )
     }
 
-    // Include any dynamic active sessions not listed in /ppp secret
     activeByName.forEach { (name, active) ->
       if (!clients.containsKey(name)) {
         clients[name] =
@@ -187,9 +202,9 @@ object RouterOsParser {
             name = name,
             service = active.attributes["service"] ?: "pppoe",
             profile = "dynamic",
-            callerId = active.attributes["caller-id"] ?: "—",
-            address = active.attributes["address"] ?: "—",
-            uptime = active.attributes["uptime"] ?: "Active",
+            callerId = active.attributes["caller-id"]?.ifBlank { null } ?: "—",
+            address = active.attributes["address"]?.ifBlank { null } ?: "—",
+            uptime = active.attributes["uptime"]?.ifBlank { null } ?: "Active",
             isOnline = true,
             isDisabled = false,
           )
@@ -229,7 +244,7 @@ object RouterOsParser {
   }
 
   fun parseQosComment(raw: String): String {
-    val cleaned = raw.trim()
+    val cleaned = sanitizeLine(raw).trim()
     if (cleaned.isEmpty() || cleaned == "Command completed (no output)") return "Not set"
     val terse = parseTerseLines(cleaned).firstOrNull()
     val commentFromTerse = terse?.attributes?.get("comment")
@@ -238,6 +253,35 @@ object RouterOsParser {
       ?: "Not set"
   }
 
-  private val INDEX_AND_FLAGS_REGEX = Regex("""^(\d+)\s+([A-Za-z*]*)\s+""")
-  private val FIRST_KEY_VALUE_REGEX = Regex("""\b[A-Za-z0-9_-]+=""")
+  fun parseStructuredKeyValues(raw: String): List<Pair<String, String>> {
+    val terseEntries = parseTerseLines(raw)
+    if (terseEntries.isNotEmpty()) {
+      return terseEntries.mapIndexed { idx, entry ->
+        val primary =
+          entry.attributes["name"]
+            ?: entry.attributes["address"]
+            ?: entry.attributes["mac-address"]
+            ?: "#${entry.index.ifBlank { idx.toString() }}"
+        val details =
+          entry.attributes.entries
+            .filter { it.key != "name" }
+            .take(3)
+            .joinToString(" · ") { "${it.key}=${it.value}" }
+            .ifBlank { entry.flags.ifBlank { "OK" } }
+        primary to details
+      }
+    }
+
+    return sanitizeLine(raw)
+      .lineSequence()
+      .mapNotNull { line ->
+        val idx = line.indexOf(':')
+        if (idx > 0 && idx < 36) {
+          val k = line.substring(0, idx).trim()
+          val v = line.substring(idx + 1).trim()
+          if (k.isNotEmpty() && v.isNotEmpty() && !k.contains(' ')) k to v else null
+        } else null
+      }
+      .toList()
+  }
 }

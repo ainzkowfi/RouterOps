@@ -1,6 +1,6 @@
 # RouterOps
 
-**RouterOps** is a native Android field console built with Kotlin, Jetpack Compose, and Material 3 (Dark Mode default) for WISP and Piso WiFi operators managing **MikroTik RouterOS v6** (`hAP lite` vendos) and **RouterOS v7** (`CCR1009` core routers).
+**RouterOps** is a native Android field console built with Kotlin, Jetpack Compose, and Material 3 (Apple HIG Dark Mode) for WISP and Piso WiFi operators managing **MikroTik RouterOS v6** (`hAP lite` vendos) and **RouterOS v7** (`CCR1009` core routers).
 
 ---
 
@@ -11,22 +11,21 @@
 - **Role-Based Guardrails:** Assigning `CORE_CCR` hides destructive hotspot/scheduler wipes so failover scripts, QoS queues, and PPPoE databases cannot be wiped accidentally.
 
 ### 2. MikroTik Fleet Control (Tab 1)
-- **Persistent SSH Session Manager:** Powered by `com.github.mwiede:jsch:0.2.18` on `Dispatchers.IO` with a 15-second keep-alive heartbeat, transparent auto-reconnect, configurable session timeout (`1 min`, `5 min`, `15 min`, or `Disconnect Now`), and a live countdown status badge (`Connected`, `Reconnecting...`, `Idle`).
-- **Live System Health:** Queries `/system resource print` for Board Model, RouterOS Version, CPU Load, Free RAM, and Uptime.
+- **Persistent SSH Session Manager:** Powered by `com.github.mwiede:jsch:0.2.18` on `Dispatchers.IO` with a 15-second keep-alive heartbeat, transparent auto-reconnect, configurable session timeout (`1 min`, `5 min`, `15 min`, or `Disconnect Now`), and a live countdown status badge (`CONNECTED`, `RECONNECTING...`, `IDLE`).
+- **2x2 Health Telemetry Grid:** Queries `/system resource print without-paging` and surfaces Board Model, CPU Load, Free RAM, Uptime, and RouterOS Version in a scannable telemetry grid.
 - **`HOTSPOT_VENDO` Maintenance:** Confirmation-gated controls for hotspot users (preserving `default-trial`), hotspot cookies, schedulers, `hotspot/data/` cleanup (preserving `site-id.txt`), file preview, DNS flush, and firewall conntrack cleanup.
 - **`CORE_CCR` Operations:** Dual-WAN & QoS switcher (`q-apply` status + `q-high`, `q-mid`, `q-low`), searchable PPPoE Active/Secret manager (`Kick` & `Enable/Disable`), Ethernet Trunk port monitor, and quick scripts (`Flush DNS`, `Clear Connections`, `Telegram Report`, `Run Backup`).
 - **Config Backup & SFTP Restore History:** Runs `/export file=config-backup`, downloads the `.rsc` file via JSch SFTP into private app storage, cleans the temporary router file, and lets you inspect, restore (`/import`), or delete local backups.
-- **Universal Controls:** Ad-hoc RouterOS CLI runner and double-confirmed `/system reboot`.
+- **Structured & Raw CLI Output:** Parses RouterOS command output into structured key-value rows with a toggle to switch to raw terminal output, plus an ad-hoc CLI runner and double-confirmed `/system reboot`.
 
-### 3. Field Wi-Fi & Subnet Scanner (Tab 2)
-- **Current Link Details:** Local IPv4, Subnet Mask, Gateway IP (with one-tap **Open WebFig**), SSID/BSSID, RF band/link speed/RSSI, and Public IP & ISP lookup (`http://ip-api.com/json/`).
-- **MikroTik Neighbor Discovery (MNDP):** Listens on UDP port `5678` to discover Layer-2 MikroTik devices across subnets with one-tap **Save to Fleet**.
-- **Verbose Wi-Fi Channel & Congestion Analyzer:** Scores 2.4 GHz (Ch 1–13) and 5 GHz (Ch 36–165) utilization, recommends the cleanest channels, provides band/sort filters, and shows vendor OUI hints, center frequencies, channel width (`20`–`160 MHz`), Wi-Fi standard (`Wi-Fi 4/5/6/7`), and security capabilities.
-- **Subnet / CPE Discovery:** Concurrent `/24` sweep to detect reachable hosts and open management ports.
+### 3. Wi-Fi & Link Analyzer (Tab 2)
+- **Current Link Telemetry:** Key-value layout showing SSID, BSSID, Local IPv4, Subnet Mask, Gateway IP (with one-tap **Open WebFig**), RF band, link speed, RSSI, and Public IP & ISP lookup (`http://ip-api.com/json/`).
+- **Clean Channel Advisor & Verbose AP Rows:** Scores 2.4 GHz (Ch 1–13) and 5 GHz (Ch 36–165) utilization, recommends the cleanest channels with peak floor dBm pills, provides band/sort filters, and displays vendor OUI hints, center frequencies (`cf0`/`cf1`), channel width (`20`–`160 MHz`), Wi-Fi standard (`Wi-Fi 4/5/6/7`), and security capabilities.
 
 ### 4. WISP Diagnostics (Tab 3)
-- **ICMP Ping:** Live streaming `/system/bin/ping -c 4 <host>` output.
-- **Traceroute:** Hop-by-hop ICMP TTL path latency trace with quick-fill chips for active router and gateway IPs.
+- **ICMP Ping:** Live streaming `/system/bin/ping -c 4 <host>` structured rows + copyable raw log toggle.
+- **TTL Traceroute:** Hop-by-hop ICMP TTL path latency trace with quick-fill chips for active router and gateway IPs.
+- **TCP Port Scan:** Concurrent check of common RouterOS/CPE ports (`22`, `80`, `443`, `8291`, `8728`, `8729`) with `OPEN` / `CLOSED` status pills.
 
 ---
 

@@ -8,10 +8,10 @@ import com.example.data.PreferencesRepository
 import com.example.feedback.SoundFeedbackManager
 import com.example.model.ChannelAdvisorSummary
 import com.example.model.CurrentLinkInfo
-import com.example.model.DiscoveredHost
+import com.example.model.DiagnosticResultRow
+import com.example.model.DiagnosticsMode
 import com.example.model.HotspotActionSpec
 import com.example.model.KeepAliveDuration
-import com.example.model.MndpDevice
 import com.example.model.PppoeClient
 import com.example.model.RouterBackupFile
 import com.example.model.RouterProfile
@@ -22,8 +22,8 @@ import com.example.model.TrunkInterface
 import com.example.model.WifiBandFilter
 import com.example.model.WifiNetworkScan
 import com.example.model.WifiSortOrder
+import com.example.network.DiagnosticEvent
 import com.example.network.DiagnosticsRunner
-import com.example.network.MndpScanner
 import com.example.network.NetworkScannerRepository
 import com.example.network.RouterOsParser
 import com.example.network.SshResult
@@ -34,13 +34,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class MainTab(val title: String) {
   FLEET("Fleet Control"),
-  SCANNER("Field Scanner"),
+  SCANNER("Wi-Fi & Link"),
   DIAGNOSTICS("Diagnostics"),
 }
 
@@ -62,6 +61,7 @@ data class FleetUiState(
   val lastCommandError: String? = null,
   val activeQosComment: String? = null,
   val pppoeClients: List<PppoeClient> = emptyList(),
+  val pppoeStatusMessage: String? = null,
   val pppoeSearchQuery: String = "",
   val trunkInterfaces: List<TrunkInterface> = emptyList(),
   val backups: List<RouterBackupFile> = emptyList(),
@@ -75,24 +75,20 @@ data class FleetUiState(
 data class ScannerUiState(
   val linkInfo: CurrentLinkInfo? = null,
   val isLoadingLink: Boolean = false,
-  val isScanningMndp: Boolean = false,
-  val mndpDevices: List<MndpDevice> = emptyList(),
-  val mndpError: String? = null,
   val isScanningWifi: Boolean = false,
   val wifiNetworks: List<WifiNetworkScan> = emptyList(),
   val channelAdvisor: ChannelAdvisorSummary? = null,
   val bandFilter: WifiBandFilter = WifiBandFilter.ALL,
   val sortOrder: WifiSortOrder = WifiSortOrder.SIGNAL,
   val wifiError: String? = null,
-  val isScanningSubnet: Boolean = false,
-  val subnetHosts: List<DiscoveredHost> = emptyList(),
-  val subnetError: String? = null,
 )
 
 data class DiagnosticsUiState(
   val targetHost: String = "1.1.1.1",
   val isRunning: Boolean = false,
-  val activeMode: String? = null,
+  val activeMode: DiagnosticsMode? = null,
+  val lastRunMode: DiagnosticsMode? = null,
+  val structuredRows: List<DiagnosticResultRow> = emptyList(),
   val outputLines: List<String> = emptyList(),
 )
 
@@ -132,7 +128,6 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
   private val _diagnosticsState = MutableStateFlow(DiagnosticsUiState())
   val diagnosticsState: StateFlow<DiagnosticsUiState> = _diagnosticsState.asStateFlow()
 
-  private var mndpJob: Job? = null
   private var diagnosticsJob: Job? = null
 
   val hotspotVendoActions: List<HotspotActionSpec> =
@@ -170,7 +165,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
         id = "preview_hotspot_data",
         title = "Preview Hotspot Data Files",
         description = "Read-only listing of files inside hotspot/data/.",
-        command = """/file print terse where name~"^(flash/)?hotspot/data/.+"""",
+        command = """/file print terse without-paging where name~"^(flash/)?hotspot/data/.+"""",
         isDestructive = false,
       ),
       HotspotActionSpec(
@@ -257,6 +252,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
         lastCommandError = null,
         activeQosComment = null,
         pppoeClients = emptyList(),
+        pppoeStatusMessage = null,
         trunkInterfaces = emptyList(),
       )
     }
@@ -343,6 +339,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
         health = null,
         healthError = null,
         pppoeClients = emptyList(),
+        pppoeStatusMessage = null,
         trunkInterfaces = emptyList(),
       )
     }
@@ -368,7 +365,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
           healthError = null,
         )
       }
-      when (val res = sshSessionManager.execute(profile, "/system resource print")) {
+      when (val res = sshSessionManager.execute(profile, "/system resource print without-paging")) {
         is SshResult.Success -> {
           val parsed = RouterOsParser.parseSystemResource(res.output)
           _fleetState.update {
@@ -472,7 +469,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
                 val fb =
                   sshSessionManager.execute(
                     profile,
-                    """/system script print terse where name="q-apply"""",
+                    """/system script print terse without-paging where name="q-apply"""",
                   )
               ) {
                 is SshResult.Success -> SshResult.Success(RouterOsParser.parseQosComment(fb.output))
@@ -527,46 +524,50 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
         it.copy(
           isExecutingCommand = true,
           activeTaskLabel = "Fetching PPPoE active & secrets...",
+          pppoeStatusMessage = null,
           lastCommandError = null,
         )
       }
-      val activeRes = sshSessionManager.execute(profile, "/ppp active print terse")
-      val secretRes = sshSessionManager.execute(profile, "/ppp secret print terse")
+      val activeRes =
+        sshSessionManager.execute(profile, "/ppp active print terse without-paging")
+      val secretRes =
+        sshSessionManager.execute(profile, "/ppp secret print terse without-paging")
 
-      if (activeRes is SshResult.Failure) {
+      if (activeRes is SshResult.Failure && secretRes is SshResult.Failure) {
         _fleetState.update {
           it.copy(
             isExecutingCommand = false,
             activeTaskLabel = null,
+            pppoeStatusMessage = activeRes.message,
             lastCommandError = activeRes.message,
           )
         }
         soundManager.playErrorAlert()
         return@launch
       }
-      if (secretRes is SshResult.Failure) {
-        _fleetState.update {
-          it.copy(
-            isExecutingCommand = false,
-            activeTaskLabel = null,
-            lastCommandError = secretRes.message,
-          )
-        }
-        soundManager.playErrorAlert()
-        return@launch
-      }
 
-      val activeOut = (activeRes as SshResult.Success).output
-      val secretOut = (secretRes as SshResult.Success).output
+      val activeOut = (activeRes as? SshResult.Success)?.output.orEmpty()
+      val secretOut = (secretRes as? SshResult.Success)?.output.orEmpty()
       val merged = RouterOsParser.mergePppoeClients(activeOut, secretOut)
+      val statusNote =
+        when {
+          merged.isEmpty() ->
+            "0 PPPoE accounts returned. Check raw output below or verify /ppp secret & /ppp active exist on this router."
+          else -> null
+        }
+
       _fleetState.update {
         it.copy(
           isExecutingCommand = false,
           activeTaskLabel = null,
           pppoeClients = merged,
-          lastCommandText = "/ppp active print terse & /ppp secret print terse",
+          pppoeStatusMessage = statusNote,
+          lastCommandText = "/ppp active print terse without-paging & /ppp secret print terse without-paging",
           lastCommandOutput =
-            "Loaded ${merged.size} PPPoE accounts (${merged.count { c -> c.isOnline }} online).",
+            listOf(
+              "--- /ppp active ---\n${activeOut.ifBlank { (activeRes as? SshResult.Failure)?.message ?: "Empty" }}",
+              "--- /ppp secret ---\n${secretOut.ifBlank { (secretRes as? SshResult.Failure)?.message ?: "Empty" }}",
+            ).joinToString("\n"),
         )
       }
       soundManager.playSuccessAck()
@@ -610,7 +611,10 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
           lastCommandError = null,
         )
       }
-      when (val res = sshSessionManager.execute(profile, "/interface ethernet print terse")) {
+      when (
+        val res =
+          sshSessionManager.execute(profile, "/interface ethernet print terse without-paging")
+      ) {
         is SshResult.Success -> {
           val parsed = RouterOsParser.parseTrunkInterfaces(res.output)
           _fleetState.update {
@@ -618,7 +622,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
               isExecutingCommand = false,
               activeTaskLabel = null,
               trunkInterfaces = parsed,
-              lastCommandText = "/interface ethernet print terse",
+              lastCommandText = "/interface ethernet print terse without-paging",
               lastCommandOutput = res.output,
             )
           }
@@ -675,7 +679,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
               activeTaskLabel = null,
               backups = updatedList,
               lastCommandOutput =
-                "Saved backup ${created.fileName} (${created.sizeBytes} bytes). Temp file removed from router.",
+                "Backup: ${created.fileName}\nSize: ${created.sizeBytes} bytes\nStatus: Router temp file removed",
               lastCommandError = null,
             )
           }
@@ -738,7 +742,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
               isExecutingCommand = false,
               isBackingUpOrRestoring = false,
               activeTaskLabel = null,
-              lastCommandOutput = "Restore completed from ${backup.fileName}:\n$importOut",
+              lastCommandOutput = "Source: ${backup.fileName}\nResult: $importOut",
               lastCommandError = null,
             )
           }
@@ -766,7 +770,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
     }
   }
 
-  // --- Tab 2: Scanner ---
+  // --- Tab 2: Wi-Fi & Link ---
 
   fun refreshLinkInfo(hasPermission: Boolean) {
     viewModelScope.launch {
@@ -774,36 +778,6 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
       val info = scannerRepo.getCurrentLinkInfo(hasPermission)
       _scannerState.update { it.copy(isLoadingLink = false, linkInfo = info) }
     }
-  }
-
-  fun startMndpScan() {
-    mndpJob?.cancel()
-    mndpJob =
-      viewModelScope.launch {
-        _scannerState.update {
-          it.copy(isScanningMndp = true, mndpError = null, mndpDevices = emptyList())
-        }
-        MndpScanner.scanStream()
-          .catch { e ->
-            _scannerState.update {
-              it.copy(
-                isScanningMndp = false,
-                mndpError = "UDP 5678 listener failed: ${e.message ?: "Socket error"}",
-              )
-            }
-            soundManager.playErrorAlert()
-          }
-          .collect { devices ->
-            _scannerState.update { it.copy(mndpDevices = devices) }
-          }
-        _scannerState.update { it.copy(isScanningMndp = false) }
-        soundManager.playSuccessAck()
-      }
-  }
-
-  fun stopMndpScan() {
-    mndpJob?.cancel()
-    _scannerState.update { it.copy(isScanningMndp = false) }
   }
 
   fun scanWifiChannels(hasPermission: Boolean) {
@@ -839,27 +813,6 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
     _scannerState.update { it.copy(sortOrder = order) }
   }
 
-  fun scanLocalSubnet() {
-    val localIp = _scannerState.value.linkInfo?.localIpv4 ?: ""
-    viewModelScope.launch {
-      _scannerState.update {
-        it.copy(isScanningSubnet = true, subnetError = null, subnetHosts = emptyList())
-      }
-      val res = scannerRepo.scanLocalSubnet(localIp)
-      res
-        .onSuccess { hosts ->
-          _scannerState.update { it.copy(isScanningSubnet = false, subnetHosts = hosts) }
-          soundManager.playSuccessAck()
-        }
-        .onFailure { e ->
-          _scannerState.update {
-            it.copy(isScanningSubnet = false, subnetError = e.message ?: "Subnet scan error")
-          }
-          soundManager.playErrorAlert()
-        }
-    }
-  }
-
   // --- Tab 3: Diagnostics ---
 
   fun updateDiagnosticsHost(host: String) {
@@ -867,33 +820,44 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun runPing() {
-    val host = _diagnosticsState.value.targetHost
-    diagnosticsJob?.cancel()
-    diagnosticsJob =
-      viewModelScope.launch {
-        _diagnosticsState.update {
-          it.copy(isRunning = true, activeMode = "ICMP Ping", outputLines = emptyList())
-        }
-        DiagnosticsRunner.pingHost(host)
-          .collect { line ->
-            _diagnosticsState.update { it.copy(outputLines = it.outputLines + line) }
-          }
-        _diagnosticsState.update { it.copy(isRunning = false, activeMode = null) }
-        soundManager.playSuccessAck()
-      }
+    runDiagnosticFlow(DiagnosticsMode.PING) { host -> DiagnosticsRunner.pingHost(host) }
   }
 
   fun runTraceroute() {
+    runDiagnosticFlow(DiagnosticsMode.TRACEROUTE) { host -> DiagnosticsRunner.tracerouteHost(host) }
+  }
+
+  fun runPortScan() {
+    runDiagnosticFlow(DiagnosticsMode.PORT_SCAN) { host -> DiagnosticsRunner.scanPorts(host) }
+  }
+
+  private fun runDiagnosticFlow(
+    mode: DiagnosticsMode,
+    flowFactory: (String) -> kotlinx.coroutines.flow.Flow<DiagnosticEvent>,
+  ) {
     val host = _diagnosticsState.value.targetHost
     diagnosticsJob?.cancel()
     diagnosticsJob =
       viewModelScope.launch {
         _diagnosticsState.update {
-          it.copy(isRunning = true, activeMode = "Traceroute", outputLines = emptyList())
+          it.copy(
+            isRunning = true,
+            activeMode = mode,
+            lastRunMode = mode,
+            structuredRows = emptyList(),
+            outputLines = emptyList(),
+          )
         }
-        DiagnosticsRunner.tracerouteHost(host)
-          .collect { line ->
-            _diagnosticsState.update { it.copy(outputLines = it.outputLines + line) }
+        flowFactory(host)
+          .collect { event ->
+            when (event) {
+              is DiagnosticEvent.RawLine ->
+                _diagnosticsState.update { it.copy(outputLines = it.outputLines + event.line) }
+              is DiagnosticEvent.StructuredRow ->
+                _diagnosticsState.update {
+                  it.copy(structuredRows = it.structuredRows + event.row)
+                }
+            }
           }
         _diagnosticsState.update { it.copy(isRunning = false, activeMode = null) }
         soundManager.playSuccessAck()
@@ -906,12 +870,13 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun clearDiagnosticsOutput() {
-    _diagnosticsState.update { it.copy(outputLines = emptyList()) }
+    _diagnosticsState.update {
+      it.copy(structuredRows = emptyList(), outputLines = emptyList(), lastRunMode = null)
+    }
   }
 
   override fun onCleared() {
     super.onCleared()
-    mndpJob?.cancel()
     diagnosticsJob?.cancel()
     sshSessionManager.release()
     soundManager.release()

@@ -6,20 +6,11 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import com.example.model.CurrentLinkInfo
-import com.example.model.DiscoveredHost
 import com.example.model.WifiNetworkScan
 import java.net.Inet4Address
-import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.NetworkInterface
-import java.net.Socket
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -193,76 +184,6 @@ class NetworkScannerRepository(private val context: Context) {
         Result.failure(IllegalStateException("Wi-Fi scan error: ${e.message}"))
       }
     }
-
-  suspend fun scanLocalSubnet(localIpv4: String): Result<List<DiscoveredHost>> =
-    withContext(Dispatchers.IO) {
-      val parts = localIpv4.split('.')
-      if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 }) {
-        return@withContext Result.failure(
-          IllegalStateException("Connect to a valid IPv4 network before scanning /24 subnet.")
-        )
-      }
-      val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
-      val semaphore = Semaphore(24)
-      val hosts =
-        coroutineScope {
-          (1..254)
-            .map { lastOctet ->
-              async {
-                semaphore.withPermit {
-                  val targetIp = "$prefix.$lastOctet"
-                  probeHost(targetIp)
-                }
-              }
-            }
-            .awaitAll()
-            .filterNotNull()
-        }
-      Result.success(
-        hosts.sortedBy { host -> host.ipAddress.substringAfterLast('.').toIntOrNull() ?: 999 }
-      )
-    }
-
-  private fun probeHost(ip: String): DiscoveredHost? {
-    val start = System.currentTimeMillis()
-    val reachable =
-      try {
-        InetAddress.getByName(ip).isReachable(280)
-      } catch (_: Throwable) {
-        false
-      }
-    if (reachable) {
-      val rtt = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-      return DiscoveredHost(ipAddress = ip, hostname = resolveHint(ip), rttMs = rtt)
-    }
-    val ports = intArrayOf(8291, 80, 22, 443)
-    for (port in ports) {
-      val t0 = System.currentTimeMillis()
-      var socket: Socket? = null
-      try {
-        socket = Socket()
-        socket.connect(InetSocketAddress(ip, port), 180)
-        val rtt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-        return DiscoveredHost(ipAddress = ip, hostname = "Port $port open", rttMs = rtt)
-      } catch (_: Throwable) {
-        // Ignore closed/filtered
-      } finally {
-        try {
-          socket?.close()
-        } catch (_: Throwable) {}
-      }
-    }
-    return null
-  }
-
-  private fun resolveHint(ip: String): String? {
-    return try {
-      val host = InetAddress.getByName(ip).canonicalHostName
-      if (host != ip && host.isNotBlank()) host else null
-    } catch (_: Throwable) {
-      null
-    }
-  }
 
   private fun findFallbackLocalIpv4(): String? {
     return try {

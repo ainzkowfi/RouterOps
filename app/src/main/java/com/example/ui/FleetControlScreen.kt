@@ -5,6 +5,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,11 +20,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Cable
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dns
@@ -48,13 +51,12 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,9 +68,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.HotspotActionSpec
@@ -78,8 +81,17 @@ import com.example.model.RouterProfile
 import com.example.model.RouterRole
 import com.example.model.SshConnectionState
 import com.example.model.TrunkInterface
+import com.example.network.RouterOsParser
+import com.example.ui.components.GroupHeader
+import com.example.ui.components.GroupedSectionContainer
+import com.example.ui.components.InsetHairlineDivider
+import com.example.ui.components.KeyValueRow
+import com.example.ui.components.RawTerminalBox
+import com.example.ui.components.SpecPill
 import com.example.ui.theme.MonoTextStyle
 import com.example.ui.theme.Spacing
+import com.example.ui.theme.Tier1HeroMonoStyle
+import com.example.ui.theme.Tier1HeroTextStyle
 
 private data class PendingConfirmation(
   val title: String,
@@ -144,7 +156,7 @@ fun FleetControlScreen(
     verticalArrangement = Arrangement.spacedBy(Spacing.xl32),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
-    // 1. Live System Health Header + SSH Session Status
+    // 1. Live System Health 2x2 Grid + SSH Session Status
     item {
       SystemHealthSection(
         profile = profile,
@@ -160,16 +172,14 @@ fun FleetControlScreen(
     // 2. Role-Conditional Action Controls
     if (profile.role == RouterRole.HOTSPOT_VENDO) {
       item {
-        Column(
-          modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
-          verticalArrangement = Arrangement.spacedBy(Spacing.lg16),
-        ) {
-          SectionHeader(
+        GroupedSectionContainer(modifier = Modifier.widthIn(max = 600.dp)) {
+          GroupHeader(
             icon = Icons.Rounded.Router,
-            title = "Hotspot Vendo Maintenance (hAP lite)",
-            subtitle = "Every action shows exact RouterOS syntax before SSH execution.",
+            title = "Hotspot Vendo Maintenance",
+            subtitle = "hAP lite v6/v7 • Confirmation required per command",
           )
           hotspotActions.forEach { action ->
+            InsetHairlineDivider()
             val icon =
               when (action.id) {
                 "rm_hotspot_users" -> Icons.Rounded.People
@@ -180,7 +190,7 @@ fun FleetControlScreen(
                 "flush_dns" -> Icons.Rounded.Dns
                 else -> Icons.Rounded.LinkOff
               }
-            HotspotActionButton(
+            HotspotActionRow(
               spec = action,
               icon = icon,
               enabled = !state.isExecutingCommand,
@@ -223,6 +233,7 @@ fun FleetControlScreen(
         CorePppoeHeaderSection(
           totalCount = state.pppoeClients.size,
           onlineCount = state.pppoeClients.count { it.isOnline },
+          statusMessage = state.pppoeStatusMessage,
           searchQuery = state.pppoeSearchQuery,
           isBusy = state.isExecutingCommand,
           onFetchPppoe = {
@@ -332,10 +343,10 @@ fun FleetControlScreen(
       )
     }
 
-    // 4. Command Output Console (when available)
+    // 4. Structured Command Output Drawer / Box
     if (state.lastCommandOutput != null || state.lastCommandError != null) {
       item {
-        CommandOutputPanel(
+        StructuredOutputSection(
           command = state.lastCommandText,
           output = state.lastCommandOutput,
           error = state.lastCommandError,
@@ -420,7 +431,7 @@ private fun EmptyFleetView(
     )
     Text(
       text =
-        "Add a MikroTik hAP lite vendo (HOTSPOT_VENDO) or CCR1009 core router (CORE_CCR) to manage it via SSH, or discover nearby routers on Layer 2 in Field Scanner.",
+        "Add a MikroTik hAP lite vendo (HOTSPOT_VENDO) or CCR1009 core router (CORE_CCR) to manage it via persistent SSH and SFTP.",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = Modifier.widthIn(max = 420.dp),
@@ -451,364 +462,241 @@ private fun SystemHealthSection(
       is SshConnectionState.Connected -> {
         val mins = sshConnectionState.remainingSeconds / 60
         val secs = sshConnectionState.remainingSeconds % 60
-        "Connected (%02d:%02d)".format(mins, secs) to MaterialTheme.colorScheme.tertiary
+        "CONNECTED %02d:%02d".format(mins, secs) to MaterialTheme.colorScheme.tertiary
       }
       is SshConnectionState.Reconnecting ->
-        "Reconnecting..." to MaterialTheme.colorScheme.secondary
+        "RECONNECTING..." to MaterialTheme.colorScheme.secondary
       is SshConnectionState.Idle ->
-        "Idle" to MaterialTheme.colorScheme.onSurfaceVariant
+        "IDLE" to MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-  Surface(
-    color = MaterialTheme.colorScheme.surfaceContainer,
-    shape = MaterialTheme.shapes.medium,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+  GroupedSectionContainer(
     modifier =
-      Modifier.fillMaxWidth()
-        .widthIn(max = 600.dp)
+      Modifier.widthIn(max = 600.dp)
         .animateContentSize(
           animationSpec =
             spring(
               dampingRatio = Spring.DampingRatioNoBouncy,
               stiffness = Spring.StiffnessMediumLow,
             )
-        ),
+        )
   ) {
-    Column(
-      modifier = Modifier.padding(Spacing.lg16),
-      verticalArrangement = Arrangement.spacedBy(Spacing.md8),
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(Spacing.sm6),
       ) {
-        Column(
-          modifier = Modifier.weight(1f),
-          verticalArrangement = Arrangement.spacedBy(Spacing.xs2),
-        ) {
-          Text(
-            text = profile.name,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Text(
-            text = "${profile.host}:${profile.port} • ${profile.role.shortBadge}",
-            style = MonoTextStyle,
-            color =
+        Text(
+          text = profile.name,
+          style = Tier1HeroTextStyle,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm6)) {
+          SpecPill(
+            text = profile.role.shortBadge,
+            contentColor =
               if (profile.role == RouterRole.HOTSPOT_VENDO) MaterialTheme.colorScheme.primary
               else MaterialTheme.colorScheme.secondary,
           )
-          Text(
-            text = "SSH Session: $statusLabel",
-            style = MonoTextStyle.copy(fontWeight = FontWeight.Medium),
-            color = statusColor,
+          SpecPill(
+            text = statusLabel,
+            contentColor = statusColor,
             modifier = Modifier.testTag("ssh_session_status_badge"),
           )
         }
-        Button(
-          onClick = onRefreshHealth,
-          enabled = !state.isExecutingCommand,
-          modifier = Modifier.heightIn(min = 48.dp).testTag("refresh_health_button"),
-        ) {
-          if (state.isExecutingCommand && state.activeTaskLabel?.contains("resource") == true) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(16.dp),
-              strokeWidth = 2.dp,
-              color = MaterialTheme.colorScheme.onPrimary,
-            )
-          } else {
-            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-          }
-          Spacer(Modifier.size(Spacing.sm6))
-          Text("Refresh")
-        }
       }
-
-      AnimatedVisibility(visible = state.isExecutingCommand) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
-        ) {
-          CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-          Text(
-            text = state.activeTaskLabel ?: "Executing SSH command...",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
+      Button(
+        onClick = onRefreshHealth,
+        enabled = !state.isExecutingCommand,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("refresh_health_button"),
+      ) {
+        if (state.isExecutingCommand && state.activeTaskLabel?.contains("resource") == true) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(16.dp),
+            strokeWidth = 2.dp,
+            color = MaterialTheme.colorScheme.onPrimary,
           )
+        } else {
+          Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
         }
+        Spacer(Modifier.size(Spacing.sm6))
+        Text("Refresh")
       }
+    }
 
-      if (state.healthError != null) {
-        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = state.healthError,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.weight(1f),
-          )
-          TextButton(
-            onClick = onRefreshHealth,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("retry_health_button"),
-          ) {
-            Text("Retry")
-          }
-        }
-      }
+    InsetHairlineDivider()
+    KeyValueRow(label = "Endpoint", value = "${profile.host}:${profile.port}")
 
-      val health = state.health
-      if (health != null) {
-        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(Spacing.lg16),
-        ) {
-          MetricColumn("Board", health.boardName, Modifier.weight(1f))
-          MetricColumn("RouterOS", health.version, Modifier.weight(1f))
-        }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(Spacing.lg16),
-        ) {
-          MetricColumn("CPU Load", health.cpuLoad, Modifier.weight(1f))
-          MetricColumn("Free RAM", "${health.freeMemory} / ${health.totalMemory}", Modifier.weight(1f))
-          MetricColumn("Uptime", health.uptime, Modifier.weight(1f))
-        }
-      } else if (state.healthError == null && !state.isExecutingCommand) {
+    AnimatedVisibility(visible = state.isExecutingCommand) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
+      ) {
+        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
         Text(
-          text = "Tap Refresh to query /system resource print via persistent SSH.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          text = state.activeTaskLabel ?: "Executing SSH command...",
+          style = MonoTextStyle,
+          color = MaterialTheme.colorScheme.primary,
         )
       }
     }
-  }
-}
 
-@Composable
-private fun BackupHistorySection(
-  backups: List<RouterBackupFile>,
-  isBusy: Boolean,
-  isBackingUpOrRestoring: Boolean,
-  onBackupNow: () -> Unit,
-  onInspect: (RouterBackupFile) -> Unit,
-  onRestore: (RouterBackupFile) -> Unit,
-  onDelete: (RouterBackupFile) -> Unit,
-) {
-  Surface(
-    color = MaterialTheme.colorScheme.surfaceContainer,
-    shape = MaterialTheme.shapes.medium,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier =
-      Modifier.fillMaxWidth()
-        .widthIn(max = 600.dp)
-        .animateContentSize(
-          animationSpec =
-            spring(
-              dampingRatio = Spring.DampingRatioNoBouncy,
-              stiffness = Spring.StiffnessMediumLow,
-            )
-        ),
-  ) {
-    Column(
-      modifier = Modifier.padding(Spacing.lg16),
-      verticalArrangement = Arrangement.spacedBy(Spacing.md8),
-    ) {
+    if (state.healthError != null) {
+      InsetHairlineDivider()
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        SectionHeader(
-          icon = Icons.Rounded.History,
-          title = "Config Backup & Restore",
-          subtitle = "Exports .rsc via SFTP and cleans router flash",
+        Text(
+          text = state.healthError,
+          style = MonoTextStyle,
+          color = MaterialTheme.colorScheme.error,
           modifier = Modifier.weight(1f),
         )
-        Button(
-          onClick = onBackupNow,
-          enabled = !isBusy,
-          modifier = Modifier.heightIn(min = 48.dp).testTag("backup_now_button"),
+        TextButton(
+          onClick = onRefreshHealth,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("retry_health_button"),
         ) {
-          if (isBackingUpOrRestoring) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(16.dp),
-              strokeWidth = 2.dp,
-              color = MaterialTheme.colorScheme.onPrimary,
-            )
-          } else {
-            Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
-          }
-          Spacer(Modifier.size(Spacing.sm6))
-          Text("Backup Now")
+          Text("Retry")
         }
       }
+    }
 
-      if (backups.isEmpty()) {
-        Text(
-          text = "No local .rsc backups saved for this router yet.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+    val health = state.health
+    if (health != null) {
+      InsetHairlineDivider()
+      KeyValueRow(label = "Board Model", value = health.boardName)
+      InsetHairlineDivider()
+      // 2x2 Health Telemetry Grid
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.lg16),
+      ) {
+        HealthGridCell(
+          value = health.cpuLoad,
+          label = "CPU LOAD",
+          modifier = Modifier.weight(1f),
         )
-      } else {
-        backups.forEach { backup ->
-          HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Column(
-              modifier = Modifier.weight(1f),
-              verticalArrangement = Arrangement.spacedBy(Spacing.xs2),
-            ) {
-              Text(
-                text = backup.fileName,
-                style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = "${backup.timestampLabel} • ${formatFileSize(backup.sizeBytes)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              IconButton(
-                onClick = { onInspect(backup) },
-                enabled = !isBusy,
-                modifier = Modifier.testTag("inspect_backup_${backup.fileName}"),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Visibility,
-                  contentDescription = "Inspect ${backup.fileName}",
-                  tint = MaterialTheme.colorScheme.primary,
-                )
-              }
-              IconButton(
-                onClick = { onRestore(backup) },
-                enabled = !isBusy,
-                modifier = Modifier.testTag("restore_backup_${backup.fileName}"),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.UploadFile,
-                  contentDescription = "Restore ${backup.fileName}",
-                  tint = MaterialTheme.colorScheme.secondary,
-                )
-              }
-              IconButton(
-                onClick = { onDelete(backup) },
-                enabled = !isBusy,
-                modifier = Modifier.testTag("delete_backup_${backup.fileName}"),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Delete,
-                  contentDescription = "Delete ${backup.fileName}",
-                  tint = MaterialTheme.colorScheme.error,
-                )
-              }
-            }
-          }
-        }
+        HealthGridCell(
+          value = health.freeMemory,
+          label = "FREE RAM (${health.totalMemory})",
+          modifier = Modifier.weight(1f),
+        )
       }
+      InsetHairlineDivider()
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.lg16),
+      ) {
+        HealthGridCell(
+          value = health.uptime,
+          label = "UPTIME",
+          modifier = Modifier.weight(1f),
+        )
+        HealthGridCell(
+          value = health.version,
+          label = "ROUTEROS",
+          modifier = Modifier.weight(1f),
+        )
+      }
+    } else if (state.healthError == null && !state.isExecutingCommand) {
+      Text(
+        text = "Tap Refresh to query /system resource print via persistent SSH.",
+        style = MonoTextStyle,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
     }
   }
 }
 
-private fun formatFileSize(bytes: Long): String =
-  if (bytes >= 1024L) {
-    val kb = bytes / 1024.0
-    String.format("%.1f KB", kb)
-  } else {
-    "$bytes B"
-  }
-
 @Composable
-private fun MetricColumn(label: String, value: String, modifier: Modifier = Modifier) {
-  Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(Spacing.xs2)) {
-    Text(
-      text = label,
-      style = MaterialTheme.typography.labelMedium,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+private fun HealthGridCell(
+  value: String,
+  label: String,
+  modifier: Modifier = Modifier,
+) {
+  Column(
+    modifier = modifier.padding(vertical = Spacing.xs3),
+    verticalArrangement = Arrangement.spacedBy(Spacing.xs2),
+  ) {
     Text(
       text = value,
-      style = MonoTextStyle.copy(fontWeight = FontWeight.Medium),
+      style = Tier1HeroMonoStyle,
       color = MaterialTheme.colorScheme.onSurface,
-      maxLines = 2,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    Text(
+      text = label,
+      style = MonoTextStyle,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
   }
 }
 
 @Composable
-private fun HotspotActionButton(
+private fun HotspotActionRow(
   spec: HotspotActionSpec,
   icon: ImageVector,
   enabled: Boolean,
   onClick: () -> Unit,
 ) {
-  val container =
-    if (spec.isDestructive) MaterialTheme.colorScheme.surfaceContainerHigh
-    else MaterialTheme.colorScheme.surfaceContainer
-  val border =
-    if (spec.isDestructive) MaterialTheme.colorScheme.outline
-    else MaterialTheme.colorScheme.primary
-
-  OutlinedButton(
-    onClick = onClick,
-    enabled = enabled,
-    border = BorderStroke(1.dp, border),
-    colors =
-      ButtonDefaults.outlinedButtonColors(
-        containerColor = container,
-        contentColor =
-          if (spec.isDestructive) MaterialTheme.colorScheme.onSurface
-          else MaterialTheme.colorScheme.primary,
-      ),
-    contentPadding = PaddingValues(Spacing.lg16),
-    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("hotspot_action_${spec.id}"),
+  Row(
+    modifier =
+      Modifier.fillMaxWidth()
+        .heightIn(min = 48.dp)
+        .clickable(enabled = enabled, onClick = onClick)
+        .padding(vertical = Spacing.md8)
+        .testTag("hotspot_action_${spec.id}"),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
   ) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint =
+        if (spec.isDestructive) MaterialTheme.colorScheme.error
+        else MaterialTheme.colorScheme.primary,
+      modifier = Modifier.size(20.dp),
+    )
+    Column(
+      modifier = Modifier.weight(1f),
+      verticalArrangement = Arrangement.spacedBy(Spacing.xs3),
     ) {
-      Icon(
-        imageVector = icon,
-        contentDescription = null,
-        tint =
-          if (spec.isDestructive) MaterialTheme.colorScheme.error
-          else MaterialTheme.colorScheme.primary,
-        modifier = Modifier.size(20.dp),
-      )
-      Column(
-        modifier = Modifier.weight(1f),
-        verticalArrangement = Arrangement.spacedBy(Spacing.xs2),
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm6),
       ) {
         Text(
           text = spec.title,
           style = MaterialTheme.typography.titleSmall,
           color = MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.weight(1f, fill = false),
         )
-        Text(
-          text = spec.command,
-          style = MonoTextStyle,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
+        SpecPill(
+          text = if (spec.isDestructive) "WIPE" else "READ",
+          contentColor =
+            if (spec.isDestructive) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.primary,
         )
       }
+      Text(
+        text = spec.command,
+        style = MonoTextStyle,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
     }
   }
 }
@@ -820,65 +708,63 @@ private fun CoreQosSection(
   onFetchQos: () -> Unit,
   onSwitchQos: (script: String, label: String) -> Unit,
 ) {
-  Surface(
-    color = MaterialTheme.colorScheme.surfaceContainer,
-    shape = MaterialTheme.shapes.medium,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
-  ) {
-    Column(
-      modifier = Modifier.padding(Spacing.lg16),
-      verticalArrangement = Arrangement.spacedBy(Spacing.md8),
+  GroupedSectionContainer(modifier = Modifier.widthIn(max = 600.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+      GroupHeader(
+        icon = Icons.Rounded.Speed,
+        title = "Dual-WAN & QoS Switcher",
+        subtitle = "/system script run q-high | q-mid | q-low",
+        modifier = Modifier.weight(1f),
+      )
+      TextButton(
+        onClick = onFetchQos,
+        enabled = !isBusy,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("fetch_qos_button"),
       ) {
-        SectionHeader(
-          icon = Icons.Rounded.Speed,
-          title = "Dual-WAN & QoS Switcher",
-          subtitle = "Active q-apply: ${activeComment ?: "Not queried"}",
-          modifier = Modifier.weight(1f),
-        )
-        TextButton(
-          onClick = onFetchQos,
-          enabled = !isBusy,
-          modifier = Modifier.heightIn(min = 48.dp).testTag("fetch_qos_button"),
-        ) {
-          Text("Check")
-        }
+        Text("Check")
       }
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
+    }
+    InsetHairlineDivider()
+    KeyValueRow(
+      label = "Active q-apply",
+      value = activeComment ?: "Not queried",
+      valueColor =
+        if (activeComment != null) MaterialTheme.colorScheme.tertiary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
+    ) {
+      Button(
+        onClick = { onSwitchQos("q-high", "QoS High") },
+        enabled = !isBusy,
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("qos_high_button"),
       ) {
-        Button(
-          onClick = { onSwitchQos("q-high", "QoS High") },
-          enabled = !isBusy,
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("qos_high_button"),
-        ) {
-          Text("QoS High")
-        }
-        Button(
-          onClick = { onSwitchQos("q-mid", "QoS Mid") },
-          enabled = !isBusy,
-          colors =
-            ButtonDefaults.buttonColors(
-              containerColor = MaterialTheme.colorScheme.secondary,
-              contentColor = MaterialTheme.colorScheme.onSecondary,
-            ),
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("qos_mid_button"),
-        ) {
-          Text("QoS Mid")
-        }
-        OutlinedButton(
-          onClick = { onSwitchQos("q-low", "QoS Low / Starlink") },
-          enabled = !isBusy,
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("qos_low_button"),
-        ) {
-          Text("Starlink")
-        }
+        Text("QoS High")
+      }
+      Button(
+        onClick = { onSwitchQos("q-mid", "QoS Mid") },
+        enabled = !isBusy,
+        colors =
+          ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.secondary,
+            contentColor = MaterialTheme.colorScheme.onSecondary,
+          ),
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("qos_mid_button"),
+      ) {
+        Text("QoS Mid")
+      }
+      OutlinedButton(
+        onClick = { onSwitchQos("q-low", "QoS Low / Starlink") },
+        enabled = !isBusy,
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("qos_low_button"),
+      ) {
+        Text("Starlink")
       }
     }
   }
@@ -888,26 +774,22 @@ private fun CoreQosSection(
 private fun CorePppoeHeaderSection(
   totalCount: Int,
   onlineCount: Int,
+  statusMessage: String?,
   searchQuery: String,
   isBusy: Boolean,
   onFetchPppoe: () -> Unit,
   onSearchChange: (String) -> Unit,
 ) {
-  Column(
-    modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
-    verticalArrangement = Arrangement.spacedBy(Spacing.md8),
-  ) {
+  GroupedSectionContainer(modifier = Modifier.widthIn(max = 600.dp)) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      SectionHeader(
+      GroupHeader(
         icon = Icons.Rounded.SwitchAccessShortcut,
         title = "PPPoE Client Manager",
-        subtitle =
-          if (totalCount == 0) "Fetch /ppp active & secret tables"
-          else "$onlineCount online / $totalCount total subscribers",
+        subtitle = "/ppp active & /ppp secret",
         modifier = Modifier.weight(1f),
       )
       Button(
@@ -918,7 +800,22 @@ private fun CorePppoeHeaderSection(
         Text("Load PPPoE")
       }
     }
+    if (statusMessage != null) {
+      InsetHairlineDivider()
+      val isErrorMsg =
+        statusMessage.contains("failed", ignoreCase = true) ||
+          statusMessage.contains("error", ignoreCase = true)
+      Text(
+        text = statusMessage,
+        style = MonoTextStyle,
+        color =
+          if (isErrorMsg) MaterialTheme.colorScheme.error
+          else MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
     if (totalCount > 0) {
+      InsetHairlineDivider()
+      KeyValueRow(label = "Online / Total", value = "$onlineCount / $totalCount")
       OutlinedTextField(
         value = searchQuery,
         onValueChange = onSearchChange,
@@ -938,78 +835,63 @@ private fun PppoeClientRow(
   onKickClick: () -> Unit,
   onToggleClick: () -> Unit,
 ) {
-  Surface(
-    color = MaterialTheme.colorScheme.surfaceContainer,
-    shape = MaterialTheme.shapes.small,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
-  ) {
-    Column(
-      modifier = Modifier.padding(Spacing.lg16),
-      verticalArrangement = Arrangement.spacedBy(Spacing.md8),
+  val (statusPill, statusColor) =
+    when {
+      client.isDisabled -> "DISABLED" to MaterialTheme.colorScheme.error
+      client.isOnline -> "ONLINE" to MaterialTheme.colorScheme.tertiary
+      else -> "OFFLINE" to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+  GroupedSectionContainer(modifier = Modifier.widthIn(max = 600.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(
-          modifier = Modifier.weight(1f),
-          verticalArrangement = Arrangement.spacedBy(Spacing.xs2),
-        ) {
-          Text(
-            text = client.name,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "${client.address} • ${client.callerId}",
-            style = MonoTextStyle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        Text(
-          text =
-            when {
-              client.isDisabled -> "DISABLED"
-              client.isOnline -> "ONLINE (${client.uptime})"
-              else -> "OFFLINE"
-            },
-          style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
-          color =
-            when {
-              client.isDisabled -> MaterialTheme.colorScheme.error
-              client.isOnline -> MaterialTheme.colorScheme.tertiary
-              else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        )
+      Text(
+        text = client.name,
+        style = Tier1HeroTextStyle,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.weight(1f),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm6)) {
+        SpecPill(text = client.profile)
+        SpecPill(text = statusPill, contentColor = statusColor)
       }
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
+    }
+    InsetHairlineDivider()
+    KeyValueRow(label = "IPv4 Address", value = client.address)
+    InsetHairlineDivider()
+    KeyValueRow(label = "Caller-ID", value = client.callerId)
+    InsetHairlineDivider()
+    KeyValueRow(label = "Uptime", value = client.uptime)
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
+    ) {
+      OutlinedButton(
+        onClick = onKickClick,
+        enabled = !isBusy && client.isOnline,
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
       ) {
-        OutlinedButton(
-          onClick = onKickClick,
-          enabled = !isBusy && client.isOnline,
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-        ) {
-          Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.size(Spacing.sm6))
-          Text("Kick")
-        }
-        OutlinedButton(
-          onClick = onToggleClick,
-          enabled = !isBusy,
-          colors =
-            ButtonDefaults.outlinedButtonColors(
-              contentColor =
-                if (client.isDisabled) MaterialTheme.colorScheme.tertiary
-                else MaterialTheme.colorScheme.error
-            ),
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-        ) {
-          Text(if (client.isDisabled) "Enable Secret" else "Disable Secret")
-        }
+        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.size(Spacing.sm6))
+        Text("Kick")
+      }
+      OutlinedButton(
+        onClick = onToggleClick,
+        enabled = !isBusy,
+        colors =
+          ButtonDefaults.outlinedButtonColors(
+            contentColor =
+              if (client.isDisabled) MaterialTheme.colorScheme.tertiary
+              else MaterialTheme.colorScheme.error
+          ),
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+      ) {
+        Text(if (client.isDisabled) "Enable Secret" else "Disable Secret")
       }
     }
   }
@@ -1021,84 +903,88 @@ private fun TrunkInterfaceSection(
   isBusy: Boolean,
   onFetchTrunks: () -> Unit,
 ) {
-  Surface(
-    color = MaterialTheme.colorScheme.surfaceContainer,
-    shape = MaterialTheme.shapes.medium,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+  GroupedSectionContainer(
     modifier =
-      Modifier.fillMaxWidth()
-        .widthIn(max = 600.dp)
+      Modifier.widthIn(max = 600.dp)
         .animateContentSize(
           animationSpec =
             spring(
               dampingRatio = Spring.DampingRatioNoBouncy,
               stiffness = Spring.StiffnessMediumLow,
             )
-        ),
-  ) {
-    Column(
-      modifier = Modifier.padding(Spacing.lg16),
-      verticalArrangement = Arrangement.spacedBy(Spacing.md8),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        SectionHeader(
-          icon = Icons.Rounded.Cable,
-          title = "Trunk Interface Monitor",
-          subtitle = "/interface ethernet print terse",
-          modifier = Modifier.weight(1f),
         )
-        Button(
-          onClick = onFetchTrunks,
-          enabled = !isBusy,
-          modifier = Modifier.heightIn(min = 48.dp).testTag("fetch_trunks_button"),
-        ) {
-          Text("Scan Ports")
-        }
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      GroupHeader(
+        icon = Icons.Rounded.Cable,
+        title = "Trunk Interface Monitor",
+        subtitle = "/interface ethernet print terse",
+        modifier = Modifier.weight(1f),
+      )
+      Button(
+        onClick = onFetchTrunks,
+        enabled = !isBusy,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("fetch_trunks_button"),
+      ) {
+        Text("Scan Ports")
       }
-      if (trunks.isNotEmpty()) {
-        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-        trunks.forEach { iface ->
+    }
+    if (trunks.isNotEmpty()) {
+      trunks.forEach { iface ->
+        InsetHairlineDivider()
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs3)) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Column(
-              modifier = Modifier.weight(1f),
-              verticalArrangement = Arrangement.spacedBy(Spacing.xs2),
-            ) {
-              Text(
+            Text(
+              text = iface.name,
+              style = Tier1HeroTextStyle,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm6)) {
+              if (iface.isRunning) {
+                SpecPill(
+                  text = if (iface.fullDuplex) "${iface.linkRate}-Full" else iface.linkRate,
+                )
+              }
+              SpecPill(
                 text =
-                  if (iface.comment.isNotBlank()) "${iface.name} (${iface.comment})"
-                  else iface.name,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                  when {
+                    iface.isDisabled -> "DISABLED"
+                    iface.isRunning -> "UP"
+                    else -> "NO LINK"
+                  },
+                contentColor =
+                  when {
+                    iface.isDisabled -> MaterialTheme.colorScheme.error
+                    iface.isRunning -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                  },
               )
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = iface.macAddress,
+              style = MonoTextStyle,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (iface.comment.isNotBlank()) {
               Text(
-                text = iface.macAddress,
+                text = iface.comment,
                 style = MonoTextStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
-            Text(
-              text =
-                when {
-                  iface.isDisabled -> "DISABLED"
-                  iface.isRunning -> "UP • ${iface.linkRate}"
-                  else -> "NO LINK"
-                },
-              style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
-              color =
-                when {
-                  iface.isDisabled -> MaterialTheme.colorScheme.error
-                  iface.isRunning -> MaterialTheme.colorScheme.tertiary
-                  else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
           }
         }
       }
@@ -1111,15 +997,13 @@ private fun CoreQuickActionsSection(
   isBusy: Boolean,
   onTrigger: (title: String, desc: String, cmd: String, destructive: Boolean) -> Unit,
 ) {
-  Column(
-    modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
-    verticalArrangement = Arrangement.spacedBy(Spacing.md8),
-  ) {
-    SectionHeader(
+  GroupedSectionContainer(modifier = Modifier.widthIn(max = 600.dp)) {
+    GroupHeader(
       icon = Icons.Rounded.Shield,
       title = "Core Quick Actions",
       subtitle = "Maintenance and operations scripts on CCR1009",
     )
+    InsetHairlineDivider()
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
@@ -1198,45 +1082,219 @@ private fun CoreQuickActionsSection(
 }
 
 @Composable
-private fun CommandOutputPanel(
+private fun BackupHistorySection(
+  backups: List<RouterBackupFile>,
+  isBusy: Boolean,
+  isBackingUpOrRestoring: Boolean,
+  onBackupNow: () -> Unit,
+  onInspect: (RouterBackupFile) -> Unit,
+  onRestore: (RouterBackupFile) -> Unit,
+  onDelete: (RouterBackupFile) -> Unit,
+) {
+  GroupedSectionContainer(
+    modifier =
+      Modifier.widthIn(max = 600.dp)
+        .animateContentSize(
+          animationSpec =
+            spring(
+              dampingRatio = Spring.DampingRatioNoBouncy,
+              stiffness = Spring.StiffnessMediumLow,
+            )
+        )
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      GroupHeader(
+        icon = Icons.Rounded.History,
+        title = "Config Backup & Restore",
+        subtitle = "SFTP .rsc snapshots with auto flash cleanup",
+        modifier = Modifier.weight(1f),
+      )
+      Button(
+        onClick = onBackupNow,
+        enabled = !isBusy,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("backup_now_button"),
+      ) {
+        if (isBackingUpOrRestoring) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(16.dp),
+            strokeWidth = 2.dp,
+            color = MaterialTheme.colorScheme.onPrimary,
+          )
+        } else {
+          Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.size(Spacing.sm6))
+        Text("Backup Now")
+      }
+    }
+
+    if (backups.isEmpty()) {
+      InsetHairlineDivider()
+      Text(
+        text = "No local .rsc backups saved for this router yet.",
+        style = MonoTextStyle,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    } else {
+      backups.forEach { backup ->
+        InsetHairlineDivider()
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs3),
+          ) {
+            Text(
+              text = backup.fileName,
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(Spacing.sm6),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              SpecPill(text = formatFileSize(backup.sizeBytes))
+              Text(
+                text = backup.timestampLabel,
+                style = MonoTextStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+              onClick = { onInspect(backup) },
+              enabled = !isBusy,
+              modifier = Modifier.testTag("inspect_backup_${backup.fileName}"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Visibility,
+                contentDescription = "Inspect ${backup.fileName}",
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
+            IconButton(
+              onClick = { onRestore(backup) },
+              enabled = !isBusy,
+              modifier = Modifier.testTag("restore_backup_${backup.fileName}"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.UploadFile,
+                contentDescription = "Restore ${backup.fileName}",
+                tint = MaterialTheme.colorScheme.secondary,
+              )
+            }
+            IconButton(
+              onClick = { onDelete(backup) },
+              enabled = !isBusy,
+              modifier = Modifier.testTag("delete_backup_${backup.fileName}"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Delete,
+                contentDescription = "Delete ${backup.fileName}",
+                tint = MaterialTheme.colorScheme.error,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun StructuredOutputSection(
   command: String?,
   output: String?,
   error: String?,
 ) {
-  Surface(
-    color = MaterialTheme.colorScheme.surfaceContainerLow,
-    shape = MaterialTheme.shapes.medium,
-    border =
-      BorderStroke(
-        1.dp,
-        if (error != null) MaterialTheme.colorScheme.error
-        else MaterialTheme.colorScheme.outlineVariant,
-      ),
-    modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
+  val clipboard = LocalClipboardManager.current
+  val haptic = LocalHapticFeedback.current
+  var showRawCli by remember(output) { mutableStateOf(false) }
+
+  val structuredPairs =
+    remember(output) {
+      if (output != null) RouterOsParser.parseStructuredKeyValues(output) else emptyList()
+    }
+
+  GroupedSectionContainer(
+    modifier = Modifier.widthIn(max = 600.dp),
+    borderColor =
+      if (error != null) MaterialTheme.colorScheme.error
+      else MaterialTheme.colorScheme.outlineVariant,
   ) {
-    Column(
-      modifier = Modifier.padding(Spacing.lg16),
-      verticalArrangement = Arrangement.spacedBy(Spacing.md8),
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(
         text = if (command != null) "$ $command" else "SSH Output",
-        style = MonoTextStyle.copy(fontWeight = FontWeight.SemiBold),
+        style = MonoTextStyle,
         color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.weight(1f),
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
       )
-      HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-      if (error != null) {
-        Text(
-          text = error,
-          style = MonoTextStyle,
-          color = MaterialTheme.colorScheme.error,
-        )
-      }
       if (output != null) {
-        Text(
-          text = output,
-          style = MonoTextStyle,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
+        IconButton(
+          onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            clipboard.setText(AnnotatedString(output))
+          },
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ContentCopy,
+            contentDescription = "Copy SSH output",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    }
+
+    if (error != null) {
+      InsetHairlineDivider()
+      RawTerminalBox(text = error, textColor = MaterialTheme.colorScheme.error)
+    }
+
+    if (output != null) {
+      if (structuredPairs.isNotEmpty()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md8)) {
+          FilterChip(
+            selected = !showRawCli,
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              showRawCli = false
+            },
+            label = { Text("Structured (${structuredPairs.size})") },
+          )
+          FilterChip(
+            selected = showRawCli,
+            onClick = {
+              haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              showRawCli = true
+            },
+            label = { Text("Raw CLI Output") },
+          )
+        }
+      }
+
+      if (!showRawCli && structuredPairs.isNotEmpty()) {
+        structuredPairs.forEach { (key, value) ->
+          InsetHairlineDivider()
+          KeyValueRow(label = key, value = value)
+        }
+      } else {
+        RawTerminalBox(text = output)
       }
     }
   }
@@ -1250,16 +1308,13 @@ private fun UniversalFooterSection(
   onRunAdHoc: () -> Unit,
   onRebootClick: () -> Unit,
 ) {
-  Column(
-    modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
-    verticalArrangement = Arrangement.spacedBy(Spacing.lg16),
-  ) {
-    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-    SectionHeader(
+  GroupedSectionContainer(modifier = Modifier.widthIn(max = 600.dp)) {
+    GroupHeader(
       icon = Icons.Rounded.Terminal,
       title = "Ad-Hoc SSH Command",
-      subtitle = "Execute any RouterOS v6/v7 CLI command directly on this router.",
+      subtitle = "Direct RouterOS v6/v7 CLI execution",
     )
+    InsetHairlineDivider()
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
@@ -1284,11 +1339,11 @@ private fun UniversalFooterSection(
         Text("Run")
       }
     }
-
-    Spacer(Modifier.size(Spacing.md8))
+    InsetHairlineDivider()
     Button(
       onClick = onRebootClick,
       enabled = !isBusy,
+      shape = RoundedCornerShape(8.dp),
       colors =
         ButtonDefaults.buttonColors(
           containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -1307,34 +1362,10 @@ private fun UniversalFooterSection(
   }
 }
 
-@Composable
-fun SectionHeader(
-  icon: ImageVector,
-  title: String,
-  subtitle: String,
-  modifier: Modifier = Modifier,
-) {
-  Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(Spacing.xs2)) {
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(Spacing.sm6),
-    ) {
-      Icon(
-        imageVector = icon,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.size(18.dp),
-      )
-      Text(
-        text = title,
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-    }
-    Text(
-      text = subtitle,
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+private fun formatFileSize(bytes: Long): String =
+  if (bytes >= 1024L) {
+    val kb = bytes / 1024.0
+    String.format("%.1f KB", kb)
+  } else {
+    "$bytes B"
   }
-}

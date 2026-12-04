@@ -76,17 +76,6 @@ data class RouterBackupFile(
   val sizeBytes: Long,
 )
 
-data class MndpDevice(
-  val macAddress: String,
-  val identity: String,
-  val version: String,
-  val platform: String,
-  val boardName: String,
-  val ipv4Address: String,
-  val interfaceName: String,
-  val uptimeSeconds: Long?,
-)
-
 enum class WifiBandFilter(val label: String) {
   ALL("All"),
   BAND_24("2.4 GHz"),
@@ -120,13 +109,16 @@ data class ChannelCongestionMetric(
   val bandLabel: String,
   val apCount: Int,
   val overlapCount: Int,
+  val floorDbm: Int?,
   val utilizationScore: Int,
 )
 
 data class ChannelAdvisorSummary(
   val recommended24Channel: Int?,
+  val recommended24Metric: ChannelCongestionMetric?,
   val recommended24Reason: String,
   val recommended5Channel: Int?,
+  val recommended5Metric: ChannelCongestionMetric?,
   val recommended5Reason: String,
   val channelMetrics: List<ChannelCongestionMetric>,
 )
@@ -146,8 +138,17 @@ data class CurrentLinkInfo(
   val locationLabel: String?,
 )
 
-data class DiscoveredHost(
-  val ipAddress: String,
-  val hostname: String?,
-  val rttMs: Long?,
+enum class DiagnosticsMode(val label: String) {
+  PING("ICMP Ping"),
+  TRACEROUTE("Traceroute"),
+  PORT_SCAN("Port Scan"),
+}
+
+data class DiagnosticResultRow(
+  val id: String,
+  val title: String,
+  val subtitle: String,
+  val badgeText: String,
+  val isPositive: Boolean,
+  val isWarning: Boolean = false,
 )

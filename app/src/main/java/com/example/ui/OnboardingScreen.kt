@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Router
@@ -26,7 +27,6 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -45,11 +45,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.components.GroupedSectionContainer
+import com.example.ui.components.InsetHairlineDivider
+import com.example.ui.components.SpecPill
 import com.example.ui.theme.MonoTextStyle
 import com.example.ui.theme.Spacing
+import com.example.ui.theme.Tier1HeroTextStyle
 
 @Composable
 fun OnboardingScreen(
@@ -65,10 +68,7 @@ fun OnboardingScreen(
     containerColor = MaterialTheme.colorScheme.background,
   ) { innerPadding ->
     LazyColumn(
-      modifier =
-        Modifier.fillMaxSize()
-          .padding(innerPadding)
-          .imePadding(),
+      modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding(),
       contentPadding = PaddingValues(Spacing.lg16),
       verticalArrangement = Arrangement.spacedBy(Spacing.xl32),
       horizontalAlignment = Alignment.CenterHorizontally,
@@ -109,15 +109,17 @@ fun OnboardingScreen(
         ) {
           BriefingSectionCard(
             icon = Icons.Rounded.Router,
+            badge = "MODULES",
             title = "1. Three Operational Modules",
             body =
-              "Fleet Control runs direct RouterOS SSH commands across hAP lite vendos and CCR1009 core routers. Field Scanner inspects your active Wi-Fi link, discovers Layer-2 MikroTik neighbors on UDP 5678 (MNDP), analyzes channel congestion, and sweeps the local /24 subnet. Diagnostics provides live ICMP Ping and hop-by-hop Traceroute.",
+              "Fleet Control manages hAP lite vendos and CCR1009 core routers over persistent SSH with SFTP .rsc backup & restore. Wi-Fi & Link inspects your active link, public WAN IP, and 2.4/5 GHz channel congestion. Diagnostics runs live ICMP Ping, TTL Traceroute, and RouterOS TCP port scans.",
             isWarning = false,
           )
 
           BriefingSectionCard(
             icon = Icons.Rounded.Warning,
-            title = "2. Router Role Separation (HOTSPOT_VENDO vs CORE_CCR)",
+            badge = "CRITICAL",
+            title = "2. Router Role Separation",
             body =
               "HOTSPOT_VENDO mode exposes destructive maintenance wipes (/system scheduler remove, /ip hotspot user remove, /file remove). NEVER assign HOTSPOT_VENDO to a Core CCR router running dual-WAN failover scripts, QoS queues, or PPPoE subscriber databases.",
             isWarning = true,
@@ -125,7 +127,8 @@ fun OnboardingScreen(
 
           BriefingSectionCard(
             icon = Icons.Rounded.Lock,
-            title = "3. Direct SSH & Local Credential Storage",
+            badge = "SSH / SFTP",
+            title = "3. Direct SSH & Local Credentials",
             body =
               "SSH commands execute immediately over local LAN or DDNS using JSch (StrictHostKeyChecking=no) with zero undo buffer. Router profiles and passwords remain stored locally on this device in private app preferences.",
             isWarning = false,
@@ -138,12 +141,12 @@ fun OnboardingScreen(
           modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
           verticalArrangement = Arrangement.spacedBy(Spacing.lg16),
         ) {
-          HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+          InsetHairlineDivider()
 
           Surface(
             color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier =
               Modifier.fillMaxWidth().clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -220,61 +223,54 @@ fun OnboardingScreen(
 @Composable
 private fun BriefingSectionCard(
   icon: ImageVector,
+  badge: String,
   title: String,
   body: String,
   isWarning: Boolean,
 ) {
-  val containerColor =
-    if (isWarning) MaterialTheme.colorScheme.errorContainer
-    else MaterialTheme.colorScheme.surfaceContainer
-  val borderColor =
-    if (isWarning) MaterialTheme.colorScheme.error
-    else MaterialTheme.colorScheme.outlineVariant
-  val titleColor =
-    if (isWarning) MaterialTheme.colorScheme.onErrorContainer
-    else MaterialTheme.colorScheme.onSurface
-  val iconTint =
-    if (isWarning) MaterialTheme.colorScheme.error
-    else MaterialTheme.colorScheme.primary
-
-  Surface(
-    color = containerColor,
-    shape = MaterialTheme.shapes.medium,
-    border = BorderStroke(1.dp, borderColor),
-    modifier = Modifier.fillMaxWidth(),
+  GroupedSectionContainer(
+    borderColor =
+      if (isWarning) MaterialTheme.colorScheme.error
+      else MaterialTheme.colorScheme.outlineVariant,
   ) {
-    Column(
-      modifier = Modifier.padding(Spacing.lg16),
-      verticalArrangement = Arrangement.spacedBy(Spacing.md8),
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(Spacing.sm6),
     ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.sm6),
-      ) {
-        Icon(
-          imageVector = icon,
-          contentDescription = null,
-          tint = iconTint,
-          modifier = Modifier.size(20.dp),
-        )
-        Text(
-          text = title,
-          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-          color = titleColor,
-        )
-      }
-      Text(
-        text = body,
-        style = MaterialTheme.typography.bodyMedium,
-        color = if (isWarning) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint =
+          if (isWarning) MaterialTheme.colorScheme.error
+          else MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(20.dp),
       )
-      if (isWarning) {
-        Text(
-          text = "SAFEGUARD: Role switches in profile settings immediately gate available commands.",
-          style = MonoTextStyle,
-          color = MaterialTheme.colorScheme.onErrorContainer,
-        )
-      }
+      Text(
+        text = title,
+        style = Tier1HeroTextStyle,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.weight(1f),
+      )
+      SpecPill(
+        text = badge,
+        contentColor =
+          if (isWarning) MaterialTheme.colorScheme.error
+          else MaterialTheme.colorScheme.primary,
+      )
+    }
+    InsetHairlineDivider()
+    Text(
+      text = body,
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (isWarning) {
+      Text(
+        text = "SAFEGUARD: Role switches in profile settings immediately gate available commands.",
+        style = MonoTextStyle,
+        color = MaterialTheme.colorScheme.error,
+      )
     }
   }
 }
