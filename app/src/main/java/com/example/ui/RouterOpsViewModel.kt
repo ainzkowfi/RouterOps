@@ -7,6 +7,7 @@ import com.example.data.BackupRepository
 import com.example.data.PreferencesRepository
 import com.example.feedback.SoundFeedbackManager
 import com.example.model.ChannelAdvisorSummary
+import com.example.model.ConnectionProtocol
 import com.example.model.CurrentLinkInfo
 import com.example.model.DiagnosticResultRow
 import com.example.model.DiagnosticsMode
@@ -267,6 +268,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
     username: String,
     password: String,
     role: RouterRole,
+    protocol: ConnectionProtocol,
   ) {
     val trimmedName = name.trim()
     val trimmedHost = host.trim()
@@ -285,6 +287,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
             username = trimmedUser,
             password = password,
             role = role,
+            protocol = protocol,
           )
         current + created
       } else {
@@ -297,6 +300,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
               username = trimmedUser,
               password = password,
               role = role,
+              protocol = protocol,
             )
           } else {
             it
@@ -361,7 +365,7 @@ class RouterOpsViewModel(application: Application) : AndroidViewModel(applicatio
       _fleetState.update {
         it.copy(
           isExecutingCommand = true,
-          activeTaskLabel = "Reading /system resource...",
+          activeTaskLabel = "Reading /system resource (${profile.protocol.shortBadge})...",
           healthError = null,
         )
       }

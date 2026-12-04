@@ -4,7 +4,7 @@
     <string name="tab_scanner">Wi-Fi &amp; Link</string>
     <string name="tab_diagnostics">Diagnostics</string>
     <string name="onboarding_title">Operator Safety Briefing</string>
-    <string name="onboarding_ack_label">I understand that SSH commands execute immediately on the target router without undo</string>
+    <string name="onboarding_ack_label">I understand that router commands execute immediately on the target device without undo</string>
     <string name="onboarding_enter_button">Enter Fleet Console</string>
     <string name="sound_toggle_desc">Toggle action sound feedback</string>
     <string name="briefing_button_desc">Open Operator Safety Briefing</string>

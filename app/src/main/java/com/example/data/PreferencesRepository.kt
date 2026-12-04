@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.model.ConnectionProtocol
 import com.example.model.RouterProfile
 import com.example.model.RouterRole
 import org.json.JSONArray
@@ -43,15 +44,20 @@ class PreferencesRepository(context: Context) {
           val role =
             RouterRole.entries.firstOrNull { it.name == roleStr }
               ?: RouterRole.HOTSPOT_VENDO
+          val protocolStr = obj.optString("protocol", ConnectionProtocol.SSH.name)
+          val protocol =
+            ConnectionProtocol.entries.firstOrNull { it.name == protocolStr }
+              ?: ConnectionProtocol.SSH
           add(
             RouterProfile(
               id = obj.getString("id"),
               name = obj.getString("name"),
               host = obj.getString("host"),
-              port = obj.optInt("port", 22),
+              port = obj.optInt("port", protocol.defaultPort),
               username = obj.optString("username", "admin"),
               password = obj.optString("password", ""),
               role = role,
+              protocol = protocol,
             )
           )
         }
@@ -73,6 +79,7 @@ class PreferencesRepository(context: Context) {
           put("username", profile.username)
           put("password", profile.password)
           put("role", profile.role.name)
+          put("protocol", profile.protocol.name)
         }
       array.put(obj)
     }

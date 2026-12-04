@@ -112,7 +112,7 @@ fun OnboardingScreen(
             badge = "MODULES",
             title = "1. Three Operational Modules",
             body =
-              "Fleet Control manages hAP lite vendos and CCR1009 core routers over persistent SSH with SFTP .rsc backup & restore. Wi-Fi & Link inspects your active link, public WAN IP, and 2.4/5 GHz channel congestion. Diagnostics runs live ICMP Ping, TTL Traceroute, and RouterOS TCP port scans.",
+              "Fleet Control manages hAP lite vendos and CCR1009 core routers over RouterOS API (8728/8729), Telnet (23), REST API (80/443), or SSH (22). Wi-Fi & Link inspects your active link, public WAN IP, and 2.4/5 GHz channel congestion. Diagnostics runs live ICMP Ping, TTL Traceroute, and RouterOS TCP port scans.",
             isWarning = false,
           )
 
@@ -127,10 +127,10 @@ fun OnboardingScreen(
 
           BriefingSectionCard(
             icon = Icons.Rounded.Lock,
-            badge = "SSH / SFTP",
-            title = "3. Direct SSH & Local Credentials",
+            badge = "DIRECT CLI",
+            title = "3. Direct Transport & Local Credentials",
             body =
-              "SSH commands execute immediately over local LAN or DDNS using JSch (StrictHostKeyChecking=no) with zero undo buffer. Router profiles and passwords remain stored locally on this device in private app preferences.",
+              "Commands execute immediately over LAN or DDNS via your chosen transport (RouterOS API, Telnet, REST, or SSH) with zero undo buffer. Router profiles and passwords remain stored locally on this device in private app preferences.",
             isWarning = false,
           )
         }

@@ -1,5 +1,19 @@
 package com.example.model
 
+enum class ConnectionProtocol(
+  val label: String,
+  val shortBadge: String,
+  val defaultPort: Int,
+  val subtitle: String,
+) {
+  SSH("SSH", "SSH", 22, "Secure shell + SFTP backup (v6/v7)"),
+  ROUTER_API("RouterOS API", "API", 8728, "MikroTik binary API — ideal for hAP lite (v6/v7)"),
+  ROUTER_API_SSL("RouterOS API-SSL", "API-SSL", 8729, "TLS-encrypted MikroTik API (v6/v7)"),
+  TELNET("Telnet", "TELNET", 23, "Legacy plaintext CLI — v6 vendos without SSH"),
+  REST_HTTP("REST API (HTTP)", "REST", 80, "RouterOS v7.1+ JSON HTTP API"),
+  REST_HTTPS("REST API (HTTPS)", "REST-TLS", 443, "RouterOS v7.1+ JSON HTTPS API"),
+}
+
 enum class RouterRole(val label: String, val shortBadge: String) {
   HOTSPOT_VENDO("Hotspot Vendo (hAP lite)", "HOTSPOT_VENDO"),
   CORE_CCR("Core Router (CCR1009)", "CORE_CCR"),
@@ -27,6 +41,7 @@ data class RouterProfile(
   val username: String = "admin",
   val password: String = "",
   val role: RouterRole = RouterRole.HOTSPOT_VENDO,
+  val protocol: ConnectionProtocol = ConnectionProtocol.SSH,
 )
 
 data class SystemHealth(

@@ -74,6 +74,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.ConnectionProtocol
 import com.example.model.HotspotActionSpec
 import com.example.model.PppoeClient
 import com.example.model.RouterBackupFile
@@ -310,9 +311,10 @@ fun FleetControlScreen(
       }
     }
 
-    // 3. Config Backup & SFTP Restore History (Both Roles)
+    // 3. Config Backup & Restore History (Both Roles)
     item {
       BackupHistorySection(
+        protocol = profile.protocol,
         backups = state.backups,
         isBusy = state.isExecutingCommand,
         isBackingUpOrRestoring = state.isBackingUpOrRestoring,
@@ -354,9 +356,10 @@ fun FleetControlScreen(
       }
     }
 
-    // 5. Universal Footer: Ad-Hoc SSH Command Box + Reboot Danger Zone
+    // 5. Universal Footer: Ad-Hoc Command Box + Reboot Danger Zone
     item {
       UniversalFooterSection(
+        protocol = profile.protocol,
         adHocCommand = state.adHocCommand,
         isBusy = state.isExecutingCommand,
         onAdHocCommandChange = onAdHocCommandChange,
@@ -431,7 +434,7 @@ private fun EmptyFleetView(
     )
     Text(
       text =
-        "Add a MikroTik hAP lite vendo (HOTSPOT_VENDO) or CCR1009 core router (CORE_CCR) to manage it via persistent SSH and SFTP.",
+        "Add a MikroTik hAP lite vendo (HOTSPOT_VENDO) or CCR1009 core router (CORE_CCR) to manage it via RouterOS API, Telnet, REST API, or SSH.",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = Modifier.widthIn(max = 420.dp),
@@ -505,6 +508,10 @@ private fun SystemHealthSection(
               else MaterialTheme.colorScheme.secondary,
           )
           SpecPill(
+            text = "${profile.protocol.shortBadge}:${profile.port}",
+            contentColor = MaterialTheme.colorScheme.primary,
+          )
+          SpecPill(
             text = statusLabel,
             contentColor = statusColor,
             modifier = Modifier.testTag("ssh_session_status_badge"),
@@ -531,7 +538,7 @@ private fun SystemHealthSection(
     }
 
     InsetHairlineDivider()
-    KeyValueRow(label = "Endpoint", value = "${profile.host}:${profile.port}")
+    KeyValueRow(label = "Endpoint", value = "${profile.host}:${profile.port} (${profile.protocol.label})")
 
     AnimatedVisibility(visible = state.isExecutingCommand) {
       Row(
@@ -541,7 +548,7 @@ private fun SystemHealthSection(
       ) {
         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
         Text(
-          text = state.activeTaskLabel ?: "Executing SSH command...",
+          text = state.activeTaskLabel ?: "Executing command...",
           style = MonoTextStyle,
           color = MaterialTheme.colorScheme.primary,
         )
@@ -609,7 +616,7 @@ private fun SystemHealthSection(
       }
     } else if (state.healthError == null && !state.isExecutingCommand) {
       Text(
-        text = "Tap Refresh to query /system resource print via persistent SSH.",
+        text = "Tap Refresh to query /system resource via ${profile.protocol.label}.",
         style = MonoTextStyle,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
@@ -1083,6 +1090,7 @@ private fun CoreQuickActionsSection(
 
 @Composable
 private fun BackupHistorySection(
+  protocol: ConnectionProtocol,
   backups: List<RouterBackupFile>,
   isBusy: Boolean,
   isBackingUpOrRestoring: Boolean,
@@ -1091,6 +1099,22 @@ private fun BackupHistorySection(
   onRestore: (RouterBackupFile) -> Unit,
   onDelete: (RouterBackupFile) -> Unit,
 ) {
+  val backupSupported =
+    protocol == ConnectionProtocol.SSH ||
+      protocol == ConnectionProtocol.TELNET ||
+      protocol == ConnectionProtocol.ROUTER_API ||
+      protocol == ConnectionProtocol.ROUTER_API_SSL
+  val restoreSupported = protocol == ConnectionProtocol.SSH
+  val backupSubtitle =
+    when (protocol) {
+      ConnectionProtocol.SSH -> "SFTP .rsc snapshots with auto flash cleanup"
+      ConnectionProtocol.TELNET -> "Telnet CLI /export capture (local .rsc archive)"
+      ConnectionProtocol.ROUTER_API,
+      ConnectionProtocol.ROUTER_API_SSL -> "API .rsc export (up to 4 KB; use Telnet/SSH for large configs)"
+      ConnectionProtocol.REST_HTTP,
+      ConnectionProtocol.REST_HTTPS -> "Full .rsc download requires Telnet or SSH"
+    }
+
   GroupedSectionContainer(
     modifier =
       Modifier.widthIn(max = 600.dp)
@@ -1110,12 +1134,12 @@ private fun BackupHistorySection(
       GroupHeader(
         icon = Icons.Rounded.History,
         title = "Config Backup & Restore",
-        subtitle = "SFTP .rsc snapshots with auto flash cleanup",
+        subtitle = backupSubtitle,
         modifier = Modifier.weight(1f),
       )
       Button(
         onClick = onBackupNow,
-        enabled = !isBusy,
+        enabled = !isBusy && backupSupported,
         modifier = Modifier.heightIn(min = 48.dp).testTag("backup_now_button"),
       ) {
         if (isBackingUpOrRestoring) {
@@ -1182,16 +1206,18 @@ private fun BackupHistorySection(
                 tint = MaterialTheme.colorScheme.primary,
               )
             }
-            IconButton(
-              onClick = { onRestore(backup) },
-              enabled = !isBusy,
-              modifier = Modifier.testTag("restore_backup_${backup.fileName}"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.UploadFile,
-                contentDescription = "Restore ${backup.fileName}",
-                tint = MaterialTheme.colorScheme.secondary,
-              )
+            if (restoreSupported) {
+              IconButton(
+                onClick = { onRestore(backup) },
+                enabled = !isBusy,
+                modifier = Modifier.testTag("restore_backup_${backup.fileName}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.UploadFile,
+                  contentDescription = "Restore ${backup.fileName}",
+                  tint = MaterialTheme.colorScheme.secondary,
+                )
+              }
             }
             IconButton(
               onClick = { onDelete(backup) },
@@ -1302,6 +1328,7 @@ private fun StructuredOutputSection(
 
 @Composable
 private fun UniversalFooterSection(
+  protocol: ConnectionProtocol,
   adHocCommand: String,
   isBusy: Boolean,
   onAdHocCommandChange: (String) -> Unit,
@@ -1311,8 +1338,8 @@ private fun UniversalFooterSection(
   GroupedSectionContainer(modifier = Modifier.widthIn(max = 600.dp)) {
     GroupHeader(
       icon = Icons.Rounded.Terminal,
-      title = "Ad-Hoc SSH Command",
-      subtitle = "Direct RouterOS v6/v7 CLI execution",
+      title = "Ad-Hoc RouterOS Command",
+      subtitle = "Direct RouterOS v6/v7 execution via ${protocol.label}",
     )
     InsetHairlineDivider()
     Row(

@@ -193,4 +193,70 @@ class RouterOpsUnitTest {
     assertEquals(11, summary.recommended24Channel)
     assertEquals(40, summary.recommended5Channel)
   }
+
+  @Test
+  fun routerOsApi_lengthEncodingAndDecodingRoundTrips() {
+    val lengths = listOf(0, 5, 127, 128, 16383, 16384, 70000)
+    for (len in lengths) {
+      val encoded = com.example.network.RouterOsApiClient.encodeLength(len)
+      val decoded = com.example.network.RouterOsApiClient.readLength(java.io.ByteArrayInputStream(encoded))
+      assertEquals(len, decoded)
+    }
+  }
+
+  @Test
+  fun routerOsApi_legacyChallengeResponseMatchesMikroTikSpec() {
+    // Verify 00 + 32 hex MD5 digest format
+    val resp =
+      com.example.network.RouterOsApiClient.computeLegacyChallengeResponse(
+        password = "test",
+        challengeHex = "0123456789abcdef0123456789abcdef",
+      )
+    assertTrue(resp.startsWith("00"))
+    assertEquals(34, resp.length)
+  }
+
+  @Test
+  fun routerOsApi_translatesCliCommandsAndFormatsTerseRows() {
+    val words =
+      com.example.network.RouterOsApiClient.translateCliToApiWords(
+        "/ip address print terse without-paging where disabled=no"
+      )
+    assertEquals(listOf("/ip/address/print", "?disabled=no"), words)
+
+    val pppActiveTerse =
+      com.example.network.RouterOsApiClient.formatTerseRows(
+        listOf(
+          mapOf(
+            ".id" to "*1",
+            "name" to "juan dela cruz",
+            "service" to "pppoe",
+            "address" to "10.20.0.15",
+            "running" to "true",
+          )
+        )
+      )
+    val merged = RouterOsParser.mergePppoeClients(pppActiveTerse, "")
+    assertEquals(1, merged.size)
+    assertEquals("juan dela cruz", merged[0].name)
+    assertEquals("10.20.0.15", merged[0].address)
+    assertTrue(merged[0].isOnline)
+  }
+
+  @Test
+  fun telnetClient_stripsEchoedCommandAnsiAndPrompt() {
+    val raw =
+      "/system resource print without-paging\r\n" +
+        "\u001B[32muptime: 3d2h\u001B[0m\r\n" +
+        "version: 6.49.15\r\n" +
+        "[admin@hAP-Vendo] > "
+    val cleaned =
+      com.example.network.TelnetRouterClient.cleanTelnetCommandOutput(
+        raw = raw,
+        sentCommand = "/system resource print without-paging",
+      )
+    val health = RouterOsParser.parseSystemResource(cleaned)
+    assertEquals("3d2h", health.uptime)
+    assertEquals("6.49.15", health.version)
+  }
 }

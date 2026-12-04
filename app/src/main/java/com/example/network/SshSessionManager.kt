@@ -1,5 +1,6 @@
 package com.example.network
 
+import com.example.model.ConnectionProtocol
 import com.example.model.KeepAliveDuration
 import com.example.model.RouterProfile
 import com.example.model.SshConnectionState
@@ -17,6 +18,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Properties
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,6 +44,9 @@ class SshSessionManager(
 ) {
   private val sessionMutex = Mutex()
   private var activeSession: Session? = null
+  private var activeApiClient: RouterOsApiClient? = null
+  private var activeTelnetClient: TelnetRouterClient? = null
+  private var activeRestClient: RouterOsRestClient? = null
   private var activeProfile: RouterProfile? = null
   private var keepAliveDuration: KeepAliveDuration = initialKeepAlive
   private var expiresAtMs: Long = 0L
@@ -53,8 +58,7 @@ class SshSessionManager(
   fun updateKeepAliveDuration(duration: KeepAliveDuration) {
     keepAliveDuration = duration
     val currentProfile = activeProfile
-    val currentSession = activeSession
-    if (currentProfile != null && currentSession != null && currentSession.isConnected) {
+    if (currentProfile != null && isActiveTransportConnectedLocked(currentProfile)) {
       expiresAtMs = System.currentTimeMillis() + duration.durationMs
       _connectionState.value =
         SshConnectionState.Connected(
@@ -81,9 +85,9 @@ class SshSessionManager(
       }
       sessionMutex.withLock {
         try {
-          val session = ensureConnectedLocked(profile)
+          ensureConnectedLocked(profile)
           try {
-            val result = runExecOnSession(session, profile, command, isRebootCommand)
+            val result = runCommandOnActiveTransportLocked(profile, command, isRebootCommand)
             if (isRebootCommand && result is SshResult.Success) {
               closeSessionLocked()
             } else {
@@ -95,14 +99,17 @@ class SshSessionManager(
               closeSessionLocked()
               return@withLock SshResult.Success("Router is rebooting now.")
             }
+            // Do not silently retry auth errors
+            if (isAuthFailure(firstErr)) {
+              throw firstErr
+            }
             // If existing session dropped mid-command, transparently reconnect and retry once
             _connectionState.value = SshConnectionState.Reconnecting
             closeSessionOnlyLocked()
-            val retrySession = connectFreshSession(profile)
-            activeSession = retrySession
+            connectFreshTransportLocked(profile)
             activeProfile = profile
             startHeartbeatLocked(profile)
-            val retryResult = runExecOnSession(retrySession, profile, command, isRebootCommand)
+            val retryResult = runCommandOnActiveTransportLocked(profile, command, isRebootCommand)
             if (isRebootCommand && retryResult is SshResult.Success) {
               closeSessionLocked()
             } else {
@@ -112,7 +119,32 @@ class SshSessionManager(
           }
         } catch (e: Throwable) {
           closeSessionLocked()
-          SshResult.Failure(formatSshError(e, profile))
+          SshResult.Failure(formatTransportError(e, profile))
+        }
+      }
+    }
+
+  suspend fun tryReadBackupViaApi(
+    profile: RouterProfile,
+    remoteCandidates: List<String>,
+  ): SshResult =
+    withContext(Dispatchers.IO) {
+      sessionMutex.withLock {
+        try {
+          ensureConnectedLocked(profile)
+          val client = activeApiClient
+            ?: return@withLock SshResult.Failure("RouterOS API client is not active")
+          val text = client.tryReadFileContents(remoteCandidates)
+          refreshExpiryLocked(profile)
+          if (text != null) {
+            SshResult.Success(text)
+          } else {
+            SshResult.Failure(
+              "config-backup.rsc was created on router flash, but RouterOS API only reads file contents up to 4 KB. Use Telnet or SSH to download full backups."
+            )
+          }
+        } catch (e: Throwable) {
+          SshResult.Failure(formatTransportError(e, profile))
         }
       }
     }
@@ -126,13 +158,17 @@ class SshSessionManager(
       if (profile.host.isBlank()) {
         return@withContext SshResult.Failure("Router host/IP is empty")
       }
+      if (profile.protocol != ConnectionProtocol.SSH) {
+        return@withContext SshResult.Failure("SFTP download requires SSH protocol.")
+      }
       sessionMutex.withLock {
         try {
-          var session = ensureConnectedLocked(profile)
-          if (!session.isConnected) {
+          ensureConnectedLocked(profile)
+          var session = activeSession
+          if (session == null || !session.isConnected) {
             _connectionState.value = SshConnectionState.Reconnecting
             closeSessionOnlyLocked()
-            session = connectFreshSession(profile)
+            session = connectFreshSshSession(profile)
             activeSession = session
             activeProfile = profile
             startHeartbeatLocked(profile)
@@ -144,7 +180,7 @@ class SshSessionManager(
             } catch (_: Throwable) {
               _connectionState.value = SshConnectionState.Reconnecting
               closeSessionOnlyLocked()
-              val retrySession = connectFreshSession(profile)
+              val retrySession = connectFreshSshSession(profile)
               activeSession = retrySession
               activeProfile = profile
               startHeartbeatLocked(profile)
@@ -153,10 +189,10 @@ class SshSessionManager(
           refreshExpiryLocked(profile)
           result
         } catch (e: Throwable) {
-          if (!isSessionHealthy()) {
+          if (!isActiveTransportConnectedLocked(profile)) {
             closeSessionLocked()
           }
-          SshResult.Failure(formatSshError(e, profile))
+          SshResult.Failure(formatTransportError(e, profile))
         }
       }
     }
@@ -170,16 +206,24 @@ class SshSessionManager(
       if (profile.host.isBlank()) {
         return@withContext Result.failure(IllegalStateException("Router host/IP is empty"))
       }
+      if (profile.protocol != ConnectionProtocol.SSH) {
+        return@withContext Result.failure(
+          IllegalStateException(
+            "SFTP upload requires SSH protocol (current: ${profile.protocol.label})."
+          )
+        )
+      }
       if (!sourceFile.exists()) {
         return@withContext Result.failure(IllegalStateException("Local backup file does not exist"))
       }
       sessionMutex.withLock {
         try {
-          var session = ensureConnectedLocked(profile)
-          if (!session.isConnected) {
+          ensureConnectedLocked(profile)
+          var session = activeSession
+          if (session == null || !session.isConnected) {
             _connectionState.value = SshConnectionState.Reconnecting
             closeSessionOnlyLocked()
-            session = connectFreshSession(profile)
+            session = connectFreshSshSession(profile)
             activeSession = session
             activeProfile = profile
             startHeartbeatLocked(profile)
@@ -191,7 +235,7 @@ class SshSessionManager(
             } catch (_: Throwable) {
               _connectionState.value = SshConnectionState.Reconnecting
               closeSessionOnlyLocked()
-              val retrySession = connectFreshSession(profile)
+              val retrySession = connectFreshSshSession(profile)
               activeSession = retrySession
               activeProfile = profile
               startHeartbeatLocked(profile)
@@ -200,49 +244,118 @@ class SshSessionManager(
           refreshExpiryLocked(profile)
           Result.success(remoteUsed)
         } catch (e: Throwable) {
-          if (!isSessionHealthy()) {
+          if (!isActiveTransportConnectedLocked(profile)) {
             closeSessionLocked()
           }
-          Result.failure(IllegalStateException(formatSshError(e, profile)))
+          Result.failure(IllegalStateException(formatTransportError(e, profile)))
         }
       }
     }
 
-  private fun isSessionHealthy(): Boolean =
-    activeSession?.isConnected == true
+  private fun isSameTarget(a: RouterProfile?, b: RouterProfile): Boolean =
+    a != null &&
+      a.id == b.id &&
+      a.host == b.host &&
+      a.port == b.port &&
+      a.username == b.username &&
+      a.password == b.password &&
+      a.protocol == b.protocol
 
-  private fun ensureConnectedLocked(profile: RouterProfile): Session {
-    val existing = activeSession
-    val sameTarget =
-      activeProfile?.let {
-        it.id == profile.id &&
-          it.host == profile.host &&
-          it.port == profile.port &&
-          it.username == profile.username &&
-          it.password == profile.password
-      } == true
+  private fun isActiveTransportConnectedLocked(profile: RouterProfile): Boolean {
+    return when (profile.protocol) {
+      ConnectionProtocol.SSH -> activeSession?.isConnected == true
+      ConnectionProtocol.ROUTER_API,
+      ConnectionProtocol.ROUTER_API_SSL -> activeApiClient?.isConnected == true
+      ConnectionProtocol.TELNET -> activeTelnetClient?.isConnected == true
+      ConnectionProtocol.REST_HTTP,
+      ConnectionProtocol.REST_HTTPS -> activeRestClient != null
+    }
+  }
 
-    if (existing != null && sameTarget && existing.isConnected) {
+  private fun ensureConnectedLocked(profile: RouterProfile) {
+    val sameTarget = isSameTarget(activeProfile, profile)
+    val connected = isActiveTransportConnectedLocked(profile)
+
+    if (sameTarget && connected) {
       refreshExpiryLocked(profile)
-      return existing
+      return
     }
 
-    if (existing != null && sameTarget && !existing.isConnected) {
+    if (sameTarget && activeProfile != null && !connected) {
       _connectionState.value = SshConnectionState.Reconnecting
-    } else if (existing != null) {
+    } else if (activeProfile != null) {
       closeSessionLocked()
     }
 
     closeSessionOnlyLocked()
-    val fresh = connectFreshSession(profile)
-    activeSession = fresh
+    connectFreshTransportLocked(profile)
     activeProfile = profile
     refreshExpiryLocked(profile)
     startHeartbeatLocked(profile)
-    return fresh
   }
 
-  private fun connectFreshSession(profile: RouterProfile): Session {
+  private fun connectFreshTransportLocked(profile: RouterProfile) {
+    when (profile.protocol) {
+      ConnectionProtocol.SSH -> {
+        activeSession = connectFreshSshSession(profile)
+      }
+      ConnectionProtocol.ROUTER_API -> {
+        val client = RouterOsApiClient(profile.host.trim(), profile.port, useTls = false)
+        client.connectAndLogin(profile.username, profile.password, CONNECT_TIMEOUT_MS)
+        activeApiClient = client
+      }
+      ConnectionProtocol.ROUTER_API_SSL -> {
+        val client = RouterOsApiClient(profile.host.trim(), profile.port, useTls = true)
+        client.connectAndLogin(profile.username, profile.password, CONNECT_TIMEOUT_MS)
+        activeApiClient = client
+      }
+      ConnectionProtocol.TELNET -> {
+        val client = TelnetRouterClient(profile.host.trim(), profile.port)
+        client.connectAndLogin(profile.username, profile.password, CONNECT_TIMEOUT_MS)
+        activeTelnetClient = client
+      }
+      ConnectionProtocol.REST_HTTP -> {
+        val client = RouterOsRestClient(profile, useHttps = false)
+        // Verify connectivity & credentials
+        client.executeCliCommand("/system identity print")
+        activeRestClient = client
+      }
+      ConnectionProtocol.REST_HTTPS -> {
+        val client = RouterOsRestClient(profile, useHttps = true)
+        client.executeCliCommand("/system identity print")
+        activeRestClient = client
+      }
+    }
+  }
+
+  private fun runCommandOnActiveTransportLocked(
+    profile: RouterProfile,
+    command: String,
+    isRebootCommand: Boolean,
+  ): SshResult {
+    return when (profile.protocol) {
+      ConnectionProtocol.SSH -> {
+        val session = activeSession ?: throw IllegalStateException("SSH session unavailable")
+        runExecOnSession(session, profile, command, isRebootCommand)
+      }
+      ConnectionProtocol.ROUTER_API,
+      ConnectionProtocol.ROUTER_API_SSL -> {
+        val client = activeApiClient ?: throw IllegalStateException("RouterOS API not connected")
+        SshResult.Success(client.executeCliCommand(command, isRebootCommand))
+      }
+      ConnectionProtocol.TELNET -> {
+        val client = activeTelnetClient ?: throw IllegalStateException("Telnet not connected")
+        SshResult.Success(client.executeCommand(command, isRebootCommand))
+      }
+      ConnectionProtocol.REST_HTTP,
+      ConnectionProtocol.REST_HTTPS -> {
+        val client = activeRestClient ?: throw IllegalStateException("REST API client unavailable")
+        SshResult.Success(client.executeCliCommand(command, isRebootCommand))
+      }
+    }
+  }
+
+  private fun connectFreshSshSession(profile: RouterProfile): Session {
     val jsch = JSch()
     val session =
       jsch.getSession(profile.username.trim(), profile.host.trim(), profile.port).apply {
@@ -278,9 +391,8 @@ class SshSessionManager(
           tick++
           val shouldClose =
             sessionMutex.withLock {
-              val s = activeSession
               val currentProf = activeProfile
-              if (s == null || currentProf == null || currentProf.id != profile.id) {
+              if (currentProf == null || !isSameTarget(currentProf, profile)) {
                 return@withLock true
               }
               val remainingMs = expiresAtMs - System.currentTimeMillis()
@@ -291,20 +403,40 @@ class SshSessionManager(
 
               if (tick % HEARTBEAT_INTERVAL_SEC == 0) {
                 try {
-                  if (s.isConnected) {
-                    s.sendKeepAliveMsg()
-                  } else {
+                  val alive =
+                    when (currentProf.protocol) {
+                      ConnectionProtocol.SSH -> {
+                        val s = activeSession
+                        if (s != null && s.isConnected) {
+                          s.sendKeepAliveMsg()
+                          true
+                        } else {
+                          false
+                        }
+                      }
+                      ConnectionProtocol.ROUTER_API,
+                      ConnectionProtocol.ROUTER_API_SSL -> {
+                        activeApiClient?.pingHeartbeat() == true
+                      }
+                      ConnectionProtocol.TELNET -> {
+                        activeTelnetClient?.sendKeepAliveNop() == true
+                      }
+                      ConnectionProtocol.REST_HTTP,
+                      ConnectionProtocol.REST_HTTPS -> {
+                        activeRestClient?.verifyConnection() == true
+                      }
+                    }
+
+                  if (!alive) {
                     _connectionState.value = SshConnectionState.Reconnecting
                     closeSessionOnlyLocked()
-                    val reconnected = connectFreshSession(currentProf)
-                    activeSession = reconnected
+                    connectFreshTransportLocked(currentProf)
                   }
                 } catch (_: Throwable) {
                   _connectionState.value = SshConnectionState.Reconnecting
                   try {
                     closeSessionOnlyLocked()
-                    val reconnected = connectFreshSession(currentProf)
-                    activeSession = reconnected
+                    connectFreshTransportLocked(currentProf)
                   } catch (_: Throwable) {
                     // Will auto-reconnect on next command or expire
                   }
@@ -312,7 +444,7 @@ class SshSessionManager(
               }
 
               val remSec = (remainingMs / 1000L).toInt().coerceAtLeast(0)
-              if (activeSession?.isConnected == true) {
+              if (isActiveTransportConnectedLocked(currentProf)) {
                 _connectionState.value =
                   SshConnectionState.Connected(profileId = currentProf.id, remainingSeconds = remSec)
               }
@@ -464,6 +596,15 @@ class SshSessionManager(
       activeSession?.disconnect()
     } catch (_: Throwable) {}
     activeSession = null
+    try {
+      activeApiClient?.close()
+    } catch (_: Throwable) {}
+    activeApiClient = null
+    try {
+      activeTelnetClient?.close()
+    } catch (_: Throwable) {}
+    activeTelnetClient = null
+    activeRestClient = null
   }
 
   private fun closeSessionLocked() {
@@ -478,17 +619,23 @@ class SshSessionManager(
   fun release() {
     heartbeatJob?.cancel()
     heartbeatJob = null
-    try {
-      activeSession?.disconnect()
-    } catch (_: Throwable) {}
-    activeSession = null
+    closeSessionOnlyLocked()
     activeProfile = null
     _connectionState.value = SshConnectionState.Idle
   }
 
-  private fun formatSshError(e: Throwable, profile: RouterProfile): String {
+  private fun isAuthFailure(e: Throwable): Boolean {
+    val msg = e.message.orEmpty()
+    return msg.contains("auth fail", ignoreCase = true) ||
+      msg.contains("Auth cancel", ignoreCase = true) ||
+      msg.contains("invalid user name or password", ignoreCase = true) ||
+      msg.contains("HTTP 401", ignoreCase = true)
+  }
+
+  private fun formatTransportError(e: Throwable, profile: RouterProfile): String {
     val cause = e.cause ?: e
     val msg = (e.message ?: cause.message ?: "").trim()
+    val protoLabel = profile.protocol.shortBadge
     return when {
       cause is UnknownHostException || e is UnknownHostException ->
         "Unknown host: ${profile.host}"
@@ -496,19 +643,21 @@ class SshSessionManager(
         e is SocketTimeoutException ||
         msg.contains("timeout", ignoreCase = true) ||
         msg.contains("timed out", ignoreCase = true) ->
-        "Connection timed out on port ${profile.port}"
+        "$protoLabel timed out on ${profile.host}:${profile.port}"
       cause is ConnectException || e is ConnectException ->
         if (msg.contains("refused", ignoreCase = true)) {
-          "Connection refused on ${profile.host}:${profile.port}"
+          "$protoLabel connection refused on ${profile.host}:${profile.port}"
         } else {
-          "Unable to reach ${profile.host}:${profile.port} (${msg.ifBlank { "Connect error" }})"
+          "Unable to reach ${profile.host}:${profile.port} ($protoLabel)"
         }
+      cause is SSLException || e is SSLException ->
+        "$protoLabel TLS error on port ${profile.port}: $msg"
       e is JSchException &&
         (msg.contains("Auth fail", ignoreCase = true) ||
           msg.contains("Auth cancel", ignoreCase = true)) ->
-        "Authentication failed for user '${profile.username}'"
+        "SSH authentication failed for user '${profile.username}'"
       msg.isNotBlank() -> msg
-      else -> "SSH error (${e::class.java.simpleName})"
+      else -> "$protoLabel error (${e::class.java.simpleName})"
     }
   }
 

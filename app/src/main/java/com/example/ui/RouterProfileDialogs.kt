@@ -43,8 +43,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.model.ConnectionProtocol
 import com.example.model.RouterProfile
 import com.example.model.RouterRole
+import com.example.ui.components.SpecPill
 import com.example.ui.theme.MonoTextStyle
 import com.example.ui.theme.Spacing
 
@@ -54,7 +56,15 @@ fun RouterProfileEditorDialog(
   prefillHost: String? = null,
   prefillName: String? = null,
   onDismiss: () -> Unit,
-  onSave: (name: String, host: String, port: Int, username: String, password: String, role: RouterRole) -> Unit,
+  onSave: (
+    name: String,
+    host: String,
+    port: Int,
+    username: String,
+    password: String,
+    role: RouterRole,
+    protocol: ConnectionProtocol,
+  ) -> Unit,
   onDelete: (() -> Unit)? = null,
 ) {
   val haptic = LocalHapticFeedback.current
@@ -64,8 +74,11 @@ fun RouterProfileEditorDialog(
   var host by remember(initialProfile, prefillHost) {
     mutableStateOf(initialProfile?.host ?: prefillHost ?: "")
   }
+  var protocol by remember(initialProfile) {
+    mutableStateOf(initialProfile?.protocol ?: ConnectionProtocol.ROUTER_API)
+  }
   var portText by remember(initialProfile) {
-    mutableStateOf((initialProfile?.port ?: 22).toString())
+    mutableStateOf((initialProfile?.port ?: ConnectionProtocol.ROUTER_API.defaultPort).toString())
   }
   var username by remember(initialProfile) {
     mutableStateOf(initialProfile?.username ?: "admin")
@@ -78,6 +91,7 @@ fun RouterProfileEditorDialog(
     mutableStateOf(initialProfile?.role ?: RouterRole.HOTSPOT_VENDO)
   }
 
+  val defaultPorts = remember { ConnectionProtocol.entries.map { it.defaultPort.toString() }.toSet() }
   val portInt = portText.toIntOrNull()
   val isValid = name.isNotBlank() && host.isNotBlank() && portInt != null && portInt in 1..65535
 
@@ -117,7 +131,7 @@ fun RouterProfileEditorDialog(
           OutlinedTextField(
             value = portText,
             onValueChange = { input -> portText = input.filter { it.isDigit() } },
-            label = { Text("SSH Port") },
+            label = { Text("Port") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             singleLine = true,
             modifier = Modifier.weight(1f).testTag("profile_port_input"),
@@ -126,14 +140,14 @@ fun RouterProfileEditorDialog(
         OutlinedTextField(
           value = username,
           onValueChange = { username = it },
-          label = { Text("SSH Username") },
+          label = { Text("Username") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("profile_username_input"),
         )
         OutlinedTextField(
           value = password,
           onValueChange = { password = it },
-          label = { Text("SSH Password") },
+          label = { Text("Password") },
           singleLine = true,
           visualTransformation =
             if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
@@ -147,6 +161,75 @@ fun RouterProfileEditorDialog(
           },
           modifier = Modifier.fillMaxWidth().testTag("profile_password_input"),
         )
+
+        Spacer(Modifier.size(Spacing.xs3))
+        Text(
+          text = "Connection Protocol",
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+
+        ConnectionProtocol.entries.forEach { proto ->
+          val selected = protocol == proto
+          Surface(
+            color =
+              if (selected) MaterialTheme.colorScheme.surfaceContainerHigh
+              else MaterialTheme.colorScheme.surfaceContainer,
+            shape = MaterialTheme.shapes.small,
+            border =
+              BorderStroke(
+                1.dp,
+                if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant,
+              ),
+            modifier =
+              Modifier.fillMaxWidth().clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (portText.isBlank() || portText in defaultPorts) {
+                  portText = proto.defaultPort.toString()
+                }
+                protocol = proto
+              }.testTag("protocol_option_${proto.name.lowercase()}"),
+          ) {
+            Row(
+              modifier = Modifier.padding(Spacing.md8).heightIn(min = 48.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(Spacing.md8),
+            ) {
+              RadioButton(
+                selected = selected,
+                onClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  if (portText.isBlank() || portText in defaultPorts) {
+                    portText = proto.defaultPort.toString()
+                  }
+                  protocol = proto
+                },
+              )
+              Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs2),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(Spacing.sm6),
+                ) {
+                  Text(
+                    text = proto.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  SpecPill(text = ":${proto.defaultPort}")
+                }
+                Text(
+                  text = proto.subtitle,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        }
 
         Spacer(Modifier.size(Spacing.xs3))
         Text(
@@ -227,7 +310,7 @@ fun RouterProfileEditorDialog(
       Button(
         onClick = {
           haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-          onSave(name, host, portInt ?: 22, username, password, role)
+          onSave(name, host, portInt ?: protocol.defaultPort, username, password, role, protocol)
         },
         enabled = isValid,
         modifier = Modifier.testTag("save_profile_button"),

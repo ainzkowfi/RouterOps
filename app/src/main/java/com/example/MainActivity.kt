@@ -182,8 +182,9 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
                     )
                     Text(
                       text =
-                        activeProfile?.let { "${it.role.shortBadge} • $sshStatusText" }
-                          ?: "Select or add router",
+                        activeProfile?.let {
+                          "${it.role.shortBadge} • ${it.protocol.shortBadge} • $sshStatusText"
+                        } ?: "Select or add router",
                       style = MonoTextStyle,
                       color =
                         when (sshConnectionState) {
@@ -211,7 +212,7 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
                         Column {
                           Text(prof.name, style = MaterialTheme.typography.titleSmall)
                           Text(
-                            "${prof.host}:${prof.port} (${prof.role.shortBadge})",
+                            "${prof.host}:${prof.port} (${prof.protocol.shortBadge} · ${prof.role.shortBadge})",
                             style = MonoTextStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                           )
@@ -487,7 +488,7 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
     RouterProfileEditorDialog(
       initialProfile = editingProfile,
       onDismiss = { showProfileDialog = false },
-      onSave = { name, host, port, username, password, role ->
+      onSave = { name, host, port, username, password, role, protocol ->
         viewModel.saveRouterProfile(
           existingId = editingProfile?.id,
           name = name,
@@ -496,6 +497,7 @@ fun RouterOpsApp(viewModel: RouterOpsViewModel = viewModel()) {
           username = username,
           password = password,
           role = role,
+          protocol = protocol,
         )
         showProfileDialog = false
       },
